@@ -33,7 +33,7 @@ the server itself.
 - [`lua-cjson`](http://www.kyne.com.au/~mark/software/lua-cjson.php)
 - [`lua-resty-string`](https://github.com/openresty/lua-resty-string)
 
-The dependencies above come automatically with [OpenResty](http://openresty.org/). You will need
+The dependencies above come automatically with [OpenResty](http://openresty.org/). When using OpenResty, use version 1.29.2.5 or later. You will need
 to install two extra pure-Lua dependencies that implement session management and HTTP client functions:
 
 - [`lua-resty-http`](https://github.com/pintsized/lua-resty-http)
@@ -42,7 +42,7 @@ to install two extra pure-Lua dependencies that implement session management and
 Typically - when running as an OpenID Connect RP or an OAuth 2.0 server that consumes JWT
 access tokens - you'll also need to install the following dependency:
 
-- [`lua-resty-jwt`](https://github.com/cdbattags/lua-resty-jwt)
+- [`lua-resty-jwt`](https://github.com/cdbattags/lua-resty-jwt) 0.4.0 or later
 
 The `lua-resty-jwt` dependency above is *not* required when running as an OAuth 2.0 Resource Server (only) using remote
 introspection for access token validation.

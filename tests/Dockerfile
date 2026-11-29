@@ -1,9 +1,9 @@
-FROM openresty/openresty:jammy
+FROM openresty/openresty:1.29.2.5-0-jammy
 
 # install dependencies
 RUN ["luarocks", "install", "lua-resty-session", "4.3.0-1"]
 RUN ["luarocks", "install", "lua-resty-http"]
-RUN ["luarocks", "install", "lua-resty-jwt"]
+RUN ["luarocks", "install", "lua-resty-jwt", "0.4.0-1"]
 
 # install test dependencies
 RUN ["luarocks", "install", "busted"]

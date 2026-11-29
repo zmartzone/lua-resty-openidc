@@ -25,7 +25,7 @@ dependencies = {
     "lua >= 5.1",
     "lua-resty-http >= 0.08",
     "lua-resty-session == 4.3.0-1",
-    "lua-resty-jwt >= 0.2.0",
+    "lua-resty-jwt >= 0.4.0",
     "lua-resty-openssl >= 1.8.0"
 }
 build = {
