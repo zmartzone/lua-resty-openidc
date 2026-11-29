@@ -1,8 +1,8 @@
 package = "lua-resty-openidc"
-version = "1.9.3-1"
+version = "1.9.4-1"
 source = {
     url = "git+https://github.com/zmartzone/lua-resty-openidc",
-    tag = "v1.9.3",
+    tag = "v1.9.4",
     dir = "lua-resty-openidc"
 }
 description = {

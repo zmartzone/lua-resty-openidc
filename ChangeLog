@@ -1,3 +1,7 @@
+11/29/2026
+- require lua-resty-jwt 0.4.0 or later
+- update the test image to OpenResty 1.29.2.5
+- release 1.9.4
 11/20/2026
 - require lua-resty-session 4.3.0-1 for the session revocation behavior
 - open the session instead of starting it on the logout path, so a rolling
