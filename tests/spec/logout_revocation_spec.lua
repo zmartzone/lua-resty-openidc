@@ -1,7 +1,22 @@
 local http = require("socket.http")
 local ltn12 = require("ltn12")
+local mime = require("mime")
 local test_support = require("test_support")
 require 'busted.runner'()
+
+-- the revocation store key of a cookie's session id, the 32 bytes after the
+-- 3 byte type and flags of the cookie header
+local function session_id_key(cookie)
+  local value = cookie:match("^[^=]+=([^;]+)")
+  local header = value:sub(1, 48):gsub("-", "+"):gsub("_", "/")
+  local sid = mime.unb64(header):sub(4, 35)
+  return (mime.b64(sid):gsub("%+", "-"):gsub("/", "_"):gsub("=", ""))
+end
+
+local function revocation_has(key)
+  local body = http.request("http://127.0.0.1/revocation-has?key=" .. key)
+  return body:match("yes") ~= nil
+end
 
 describe("when session startup returns no session", function()
   test_support.start_server({
@@ -26,12 +41,12 @@ describe("when revocation_fail_mode is closed and the revocation store read fail
   test_support.start_server({
     revocation_test = {
       fail_mode = "closed",
-      get_fails_after = 1,
     },
   })
   teardown(test_support.stop_server)
 
   local _, _, cookie = test_support.login()
+  test_support.fail_revocation_reads()
 
   local response_body = {}
   local _, status = http.request({
@@ -56,12 +71,12 @@ describe("when revocation_fail_mode is open and the revocation store read fails"
   test_support.start_server({
     revocation_test = {
       fail_mode = "open",
-      get_fails_after = 1,
     },
   })
   teardown(test_support.stop_server)
 
   local _, _, cookie = test_support.login()
+  test_support.fail_revocation_reads()
 
   local response_body = {}
   local _, status = http.request({
@@ -131,5 +146,46 @@ describe("when revocation_fail_mode is open and the revocation store is unreacha
 
   it("logout still completes", function()
     assert.are.equals(200, status)
+  end)
+end)
+
+describe("when a logout opens a session that is due for a rolling refresh", function()
+  test_support.start_server({
+    revocation_test = {
+      fail_mode = "closed",
+      rolling_timeout = 20,
+    },
+  })
+  teardown(test_support.stop_server)
+
+  local _, _, cookie = test_support.login()
+
+  -- past 75% of the rolling timeout, where start() would save the session
+  -- under a new session id
+  os.execute("sleep 16")
+
+  local _, logout_status = http.request({
+    url = "http://127.0.0.1/default/logout",
+    headers = { cookie = cookie },
+    redirect = false,
+  })
+
+  it("logout completes", function()
+    assert.are.equals(200, logout_status)
+  end)
+
+  it("revokes the session id of the cookie presented at logout", function()
+    local _, replay_status = http.request({
+      url = "http://127.0.0.1/default/t",
+      headers = { cookie = cookie },
+      redirect = false,
+    })
+    assert.are.equals(302, replay_status)
+  end)
+
+  -- with lineage revocation the replay is rejected either way, so check that
+  -- the presented session id was marked: after a refresh it would be the new one
+  it("did not refresh the session before revoking it", function()
+    assert.is_true(revocation_has(session_id_key(cookie)))
   end)
 end)
