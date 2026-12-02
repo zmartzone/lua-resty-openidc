@@ -183,8 +183,8 @@ describe("when a logout opens a session that is due for a rolling refresh", func
     assert.are.equals(302, replay_status)
   end)
 
-  -- with lineage revocation the replay is rejected either way, so check that
-  -- the presented session id was marked: after a refresh it would be the new one
+  -- check that the presented session id was marked: after a refresh it would be
+  -- the new one
   it("did not refresh the session before revoking it", function()
     assert.is_true(revocation_has(session_id_key(cookie)))
   end)
@@ -234,5 +234,41 @@ describe("when a logout presents a session that another request has already save
       redirect = false,
     })
     assert.are.equals(302, replay_status)
+  end)
+end)
+
+-- needs lua-resty-session with `exchange_once`
+describe("when revocation_fail_mode is closed and the revocation store cannot claim the exchange of a session", function()
+  test_support.start_server({
+    revocation_test = {
+      fail_mode = "closed",
+      exchange_once = true,
+      rolling_timeout = 20,
+    },
+  })
+  teardown(test_support.stop_server)
+
+  local _, _, cookie = test_support.login()
+  test_support.fail_revocation_adds()
+
+  -- past 75% of the rolling timeout, where opening the session refreshes it
+  os.execute("sleep 16")
+
+  local response_body = {}
+  local _, status = http.request({
+    url = "http://127.0.0.1/default/t",
+    headers = { cookie = cookie },
+    redirect = false,
+    sink = ltn12.sink.table(response_body),
+  })
+  local body = table.concat(response_body)
+
+  it("propagates the session start failure", function()
+    assert.are.equals(401, status)
+    assert.truthy(string.find(body, "unable to claim session exchange", 1, true))
+  end)
+
+  it("does not authenticate the request", function()
+    assert.is_nil(string.find(body, "hello, world!", 1, true))
   end)
 end)

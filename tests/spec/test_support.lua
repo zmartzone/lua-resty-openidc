@@ -195,6 +195,9 @@ if REVOCATION_TEST_ENABLED then
     revocation = {
       -- only if the key does not exist yet, which `exchange_once` needs
       add = function(_, _, key, value, ttl)
+        if revoked:get("fail_adds") then
+          return nil, "connection refused"
+        end
         local ok = revoked:add(key, value, ttl)
         return ok
       end,
@@ -672,6 +675,13 @@ http {
             }
         }
 
+        location /fail-revocation-adds {
+            content_by_lua_block {
+                ngx.shared.revocation_test:set("fail_adds", true)
+                ngx.say("revocation store adds now fail")
+            }
+        }
+
         location /fail-revocation-reads {
             content_by_lua_block {
                 ngx.shared.revocation_test:set("fail_reads", true)
@@ -895,6 +905,11 @@ end
 -- makes every later read of the revocation test store fail
 function test_support.fail_revocation_reads()
   http.request("http://127.0.0.1/fail-revocation-reads")
+end
+
+-- makes every later add to the revocation test store fail
+function test_support.fail_revocation_adds()
+  http.request("http://127.0.0.1/fail-revocation-adds")
 end
 
 -- tries hard to stop the server started by test_support.start_server

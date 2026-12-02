@@ -292,6 +292,24 @@ local function is_session_present(session)
   return session ~= nil and next(session:get_data()) ~= nil
 end
 
+-- messages of lua-resty-session when the revocation store is unavailable
+local revocation_store_errors = {
+  "unable to check session revocation",
+  "unable to mark session revoked",
+  "unable to check session exchange",
+  "unable to claim session exchange",
+  "unable to revoke reused session",
+}
+
+local function is_revocation_store_error(err)
+  for _, message in ipairs(revocation_store_errors) do
+    if err:find(message, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
 -- start a session, or only open it; propagate closed-mode revocation store failures
 local function openidc_start_session(session_opts, open_only)
   local session, err
@@ -305,11 +323,9 @@ local function openidc_start_session(session_opts, open_only)
     return nil, err
   end
 
-  -- session uses either message when revocation_fail_mode is closed and the
-  -- revocation store is unavailable (on open or destroy)
-  if err and session.revocation_fail_mode == "closed"
-      and (err:find("unable to check session revocation", 1, true)
-        or err:find("unable to mark session revoked", 1, true)) then
+  -- session fails with one of these messages when revocation_fail_mode is closed and
+  -- the revocation store is unavailable (on open, refresh, or destroy)
+  if err and session.revocation_fail_mode == "closed" and is_revocation_store_error(err) then
     log(ERROR, "Error starting session: " .. err)
     return session, err
   end
@@ -2064,7 +2080,7 @@ local function openidc_access_token(opts, session, try_to_renew)
   if err then
     -- with `exchange_once` another request has already saved the session and sends
     -- its new cookie, so this request goes on with the tokens it has just got
-    if session.is_stale and session:is_stale() then
+    if session:is_stale() then
       log(DEBUG, "session was already saved by another request: " .. err)
       return session:get("access_token"), nil
     end

@@ -397,6 +397,17 @@ local res, err, target, session = require("resty.openidc").authenticate(opts)
 session:close()
 ```
 
+## Session Revocation
+
+With a `lua-resty-session` (4.4.0 or later) cookie session that has a
+[`revocation`](https://github.com/bungle/lua-resty-session#session-revocation-configuration)
+storage, logout revokes the session in the cookie sent with the request, and with
+`exchange_once` also the sessions saved from it. A request that finds the session
+already saved by another request, because the access token was refreshed at the
+same time, goes on with the tokens it got and leaves the cookie of the other request in
+place. With `revocation_fail_mode = "closed"`, `authenticate` returns the error
+when the revocation storage is unavailable, instead of treating the user as logged out.
+
 ## Caching
 
 lua-resty-openidc can use [shared memory
