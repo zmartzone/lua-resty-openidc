@@ -675,17 +675,12 @@ http {
             }
         }
 
-        location /fail-store-adds {
-            content_by_lua_block {
-                ngx.shared.revocation_test:set("fail_adds", true)
-                ngx.say("revocation store adds now fail")
-            }
-        }
-
         location /fail-revocation-reads {
             content_by_lua_block {
-                ngx.shared.revocation_test:set("fail_reads", true)
-                ngx.say("revocation store reads now fail")
+                -- not another location, as the debug log of the request names its neighbours
+                local fails = ngx.var.arg_what == "adds" and "fail_adds" or "fail_reads"
+                ngx.shared.revocation_test:set(fails, true)
+                ngx.say("revocation store ", ngx.var.arg_what or "reads", " now fail")
             }
         }
 
@@ -909,7 +904,7 @@ end
 
 -- makes every later add to the revocation test store fail
 function test_support.fail_revocation_adds()
-  http.request("http://127.0.0.1/fail-store-adds")
+  http.request("http://127.0.0.1/fail-revocation-reads?what=adds")
 end
 
 -- tries hard to stop the server started by test_support.start_server
