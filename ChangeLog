@@ -1,3 +1,10 @@
+12/02/2026
+- go on with the refreshed tokens when another request has already saved the
+  session (`exchange_once` of lua-resty-session), instead of failing the refresh
+  and redirecting the user to the OP
+- destroy a session that another request has already saved on logout, so that
+  the sessions saved from it are revoked too (`exchange_once` of lua-resty-session)
+
 11/29/2026
 - require lua-resty-jwt 0.4.0 or later
 - update the test image to OpenResty 1.29.2.5

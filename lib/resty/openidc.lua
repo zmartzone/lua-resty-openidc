@@ -317,9 +317,12 @@ local function openidc_start_session(session_opts, open_only)
   return session, nil
 end
 
--- destroy an open session; propagate destroy() failures
+-- destroy an open session, also one that another request has already saved (a stale
+-- session, with `exchange_once`), as destroying it revokes the sessions saved from it;
+-- propagate destroy() failures
 local function openidc_destroy_session(session)
-  if session and session.state == "open" and is_session_present(session) then
+  if session and (session.state == "open" or session.state == "stale")
+      and is_session_present(session) then
     local ok, err = session:destroy()
     if not ok then
       log(ERROR, "failed to destroy session: " .. err)
@@ -2059,6 +2062,13 @@ local function openidc_access_token(opts, session, try_to_renew)
   local res
   res, err = session:save()
   if err then
+    -- with `exchange_once` another request has already saved the session and sends
+    -- its new cookie, so this request goes on with the tokens it has just got
+    if session.is_stale and session:is_stale() then
+      log(DEBUG, "session was already saved by another request: " .. err)
+      return session:get("access_token"), nil
+    end
+
     log(ERROR, "failed to save session: " .. err)
     return nil, err
   end

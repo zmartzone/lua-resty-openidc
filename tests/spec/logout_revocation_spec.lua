@@ -189,3 +189,50 @@ describe("when a logout opens a session that is due for a rolling refresh", func
     assert.is_true(revocation_has(session_id_key(cookie)))
   end)
 end)
+
+-- needs lua-resty-session with `exchange_once`
+describe("when a logout presents a session that another request has already saved", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    revocation_test = {
+      fail_mode = "closed",
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+
+  local _, _, cookie = test_support.login()
+  os.execute("sleep 1.5")
+
+  -- refreshing the expired token saves the session, which exchanges the cookie
+  local _, refresh_status, refresh_headers = http.request({
+    url = "http://127.0.0.1/default/t",
+    headers = { cookie = cookie },
+    redirect = false,
+  })
+  local saved_cookie = refresh_headers["set-cookie"]
+
+  local _, logout_status = http.request({
+    url = "http://127.0.0.1/default/logout",
+    headers = { cookie = cookie },
+    redirect = false,
+  })
+
+  it("the other request saved the session", function()
+    assert.are.equals(200, refresh_status)
+    assert.is_not_nil(saved_cookie)
+  end)
+
+  it("logout completes", function()
+    assert.are.equals(200, logout_status)
+  end)
+
+  it("revokes the session the presented cookie was exchanged for", function()
+    local _, replay_status = http.request({
+      url = "http://127.0.0.1/default/t",
+      headers = { cookie = saved_cookie:match("^[^;]+") },
+      redirect = false,
+    })
+    assert.are.equals(302, replay_status)
+  end)
+end)
