@@ -6,7 +6,12 @@
   the sessions saved from it are revoked too (`exchange_once` of lua-resty-session)
 - return every closed-mode revocation store failure of lua-resty-session from `authenticate`
   (checking or claiming an exchange, revoking a reused session), not only the first two
-- require lua-resty-session 4.4.0-1 for `exchange_once`
+- return the failure of saving the session when starting the authorization flow and when
+  completing it at the redirect URI, instead of redirecting without a session cookie
+- on logout, revoke the tokens (`revoke_tokens_on_logout`) even when the session could not
+  be destroyed, and then return the destroy failure
+- log a warning when lua-resty-session rejects an exchanged session cookie that is used again
+- require lua-resty-session 4.5.0-1 (`exchange_once`, `session:is_reused()`)
 
 11/29/2026
 - require lua-resty-jwt 0.4.0 or later

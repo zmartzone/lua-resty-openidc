@@ -298,6 +298,7 @@ local revocation_store_errors = {
   "unable to mark session revoked",
   "unable to check session exchange",
   "unable to claim session exchange",
+  "unable to read session exchange",
   "unable to revoke reused session",
 }
 
@@ -321,6 +322,12 @@ local function openidc_start_session(session_opts, open_only)
   if not session then
     log(ERROR, "Error starting session: " .. (err or "unknown error"))
     return nil, err
+  end
+
+  -- lua-resty-session rejects an exchanged session cookie that is used again after
+  -- stale_ttl; the request starts a new session, so make the reuse visible
+  if session.is_reused and session:is_reused() then
+    log(WARN, "an exchanged session was used again")
   end
 
   -- session fails with one of these messages when revocation_fail_mode is closed and
@@ -744,7 +751,9 @@ local function openidc_authorize(opts, session, target_url, prompt)
   local res
   res, err = session:save()
   if err then
+    -- the state of the flow is not stored, so the callback could not be matched
     log(WARN, "unable to save session: " .. err)
+    return err
   end
 
   if opts.use_par then
@@ -1805,7 +1814,9 @@ local function openidc_authorization_response(opts, session)
   local res
   res, err = session:save()
   if err then
+    -- without the session cookie the user would be sent to the login again
     log(WARN, "unable to save session: " .. err)
+    return nil, err, original_url, session
   end
 
   -- redirect to the URL that was accessed originally
@@ -1932,10 +1943,7 @@ local function openidc_logout(opts, session)
     end
   end
 
-  err = openidc_destroy_session(session)
-  if err then
-    return err
-  end
+  local destroy_err = openidc_destroy_session(session)
 
   if opts.revoke_tokens_on_logout then
     log(DEBUG, "revoke_tokens_on_logout is enabled. " ..
@@ -1946,6 +1954,12 @@ local function openidc_logout(opts, session)
     if access_token then
       openidc_revoke_token(opts, "access_token", access_token)
     end
+  end
+
+  -- the session cookies are cleared even when the session could not be revoked, so
+  -- the tokens are revoked above, but the failure is reported instead of redirecting
+  if destroy_err then
+    return destroy_err
   end
 
   if request_prefers_png_over_html() then
