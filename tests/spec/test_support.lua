@@ -102,6 +102,7 @@ local DEFAULT_REVOCATION_TEST_ENABLED = "false"
 local DEFAULT_REVOCATION_FAIL_MODE = '"closed"'
 local DEFAULT_REVOCATION_SET_FAILS = "false"
 local DEFAULT_REVOCATION_ROLLING_TIMEOUT = "nil"
+local DEFAULT_REVOCATION_EXCHANGE_ONCE = "false"
 local DEFAULT_SESSION_START_FAILS = "false"
 
 local DEFAULT_INIT_TEMPLATE = [[
@@ -189,7 +190,17 @@ if REVOCATION_TEST_ENABLED then
     revocation_cache_ttl = 0,
     revocation_error_cache_ttl = 0,
     revocation_fail_mode = REVOCATION_FAIL_MODE,
+    exchange_once = REVOCATION_EXCHANGE_ONCE,
+    stale_ttl = 30,
     revocation = {
+      -- only if the key does not exist yet, which `exchange_once` needs
+      add = function(_, _, key, value, ttl)
+        if revoked:get("fail_adds") then
+          return nil, "connection refused"
+        end
+        local ok = revoked:add(key, value, ttl)
+        return ok
+      end,
       set = function(_, _, key, value, ttl)
         if REVOCATION_SET_FAILS then
           return nil, "connection refused"
@@ -666,8 +677,10 @@ http {
 
         location /fail-revocation-reads {
             content_by_lua_block {
-                ngx.shared.revocation_test:set("fail_reads", true)
-                ngx.say("revocation store reads now fail")
+                -- not another location, as the debug log of the request names its neighbours
+                local fails = ngx.var.arg_what == "adds" and "fail_adds" or "fail_reads"
+                ngx.shared.revocation_test:set(fails, true)
+                ngx.say("revocation store ", ngx.var.arg_what or "reads", " now fail")
             }
         }
 
@@ -804,6 +817,8 @@ local function write_template(out, template, custom_config)
       ('"' .. (custom_config["revocation_test"].fail_mode or "closed") .. '"') or DEFAULT_REVOCATION_FAIL_MODE)
     :gsub("REVOCATION_SET_FAILS", custom_config["revocation_test"] and
       (custom_config["revocation_test"].set_fails and "true" or "false") or DEFAULT_REVOCATION_SET_FAILS)
+    :gsub("REVOCATION_EXCHANGE_ONCE", custom_config["revocation_test"] and
+      tostring(custom_config["revocation_test"].exchange_once == true) or DEFAULT_REVOCATION_EXCHANGE_ONCE)
     :gsub("REVOCATION_ROLLING_TIMEOUT", custom_config["revocation_test"] and
       tostring(custom_config["revocation_test"].rolling_timeout) or DEFAULT_REVOCATION_ROLLING_TIMEOUT)
     :gsub("SESSION_START_FAILS", custom_config["session_start_fails"] and "true" or DEFAULT_SESSION_START_FAILS)
@@ -885,6 +900,11 @@ end
 -- makes every later read of the revocation test store fail
 function test_support.fail_revocation_reads()
   http.request("http://127.0.0.1/fail-revocation-reads")
+end
+
+-- makes every later add to the revocation test store fail
+function test_support.fail_revocation_adds()
+  http.request("http://127.0.0.1/fail-revocation-reads?what=adds")
 end
 
 -- tries hard to stop the server started by test_support.start_server

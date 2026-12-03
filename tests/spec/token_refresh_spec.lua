@@ -204,3 +204,37 @@ describe("if refresh contains an invalid id_token", function()
     assert.error_log_contains("lost access token")
   end)
 end)
+
+-- needs lua-resty-session with `exchange_once`
+describe("if another request has already refreshed and saved the session", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 1.5")
+  local function request()
+    local _, status = http.request({
+      url = "http://localhost/default/t",
+      redirect = false,
+      headers = { cookie = cookies },
+    })
+    return status
+  end
+  -- the first request refreshes the token and exchanges the session for a new one
+  local first_status = request()
+  -- the second request still carries the cookie that was exchanged
+  local second_status = request()
+  it("the first request is not redirected", function()
+    assert.are.equals(200, first_status)
+  end)
+  it("the second request is not redirected", function()
+    assert.are.equals(200, second_status)
+  end)
+  it("the second request goes on with the tokens it got", function()
+    assert.error_log_contains("session was already saved by another request")
+  end)
+end)

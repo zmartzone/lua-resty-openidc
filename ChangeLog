@@ -1,3 +1,18 @@
+12/02/2026
+- go on with the refreshed tokens when another request has already saved the
+  session (`exchange_once` of lua-resty-session), instead of failing the refresh
+  and redirecting the user to the OP
+- destroy a session that another request has already saved on logout, so that
+  the sessions saved from it are revoked too (`exchange_once` of lua-resty-session)
+- return every closed-mode revocation store failure of lua-resty-session from `authenticate`
+  (checking or claiming an exchange, revoking a reused session), not only the first two
+- return the failure of saving the session when starting the authorization flow and when
+  completing it at the redirect URI, instead of redirecting without a session cookie
+- on logout, revoke the tokens (`revoke_tokens_on_logout`) even when the session could not
+  be destroyed, and then return the destroy failure
+- log a warning when lua-resty-session rejects an exchanged session cookie that is used again
+- require lua-resty-session 4.5.0-1 (`exchange_once`, `session:is_reused()`)
+
 11/29/2026
 - require lua-resty-jwt 0.4.0 or later
 - update the test image to OpenResty 1.29.2.5

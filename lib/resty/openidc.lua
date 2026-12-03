@@ -292,6 +292,25 @@ local function is_session_present(session)
   return session ~= nil and next(session:get_data()) ~= nil
 end
 
+-- messages of lua-resty-session when the revocation store is unavailable
+local revocation_store_errors = {
+  "unable to check session revocation",
+  "unable to mark session revoked",
+  "unable to check session exchange",
+  "unable to claim session exchange",
+  "unable to read session exchange",
+  "unable to revoke reused session",
+}
+
+local function is_revocation_store_error(err)
+  for _, message in ipairs(revocation_store_errors) do
+    if err:find(message, 1, true) then
+      return true
+    end
+  end
+  return false
+end
+
 -- start a session, or only open it; propagate closed-mode revocation store failures
 local function openidc_start_session(session_opts, open_only)
   local session, err
@@ -305,11 +324,15 @@ local function openidc_start_session(session_opts, open_only)
     return nil, err
   end
 
-  -- session uses either message when revocation_fail_mode is closed and the
-  -- revocation store is unavailable (on open or destroy)
-  if err and session.revocation_fail_mode == "closed"
-      and (err:find("unable to check session revocation", 1, true)
-        or err:find("unable to mark session revoked", 1, true)) then
+  -- lua-resty-session rejects an exchanged session cookie that is used again after
+  -- stale_ttl; the request starts a new session, so make the reuse visible
+  if session.is_reused and session:is_reused() then
+    log(WARN, "an exchanged session was used again")
+  end
+
+  -- session fails with one of these messages when revocation_fail_mode is closed and
+  -- the revocation store is unavailable (on open, refresh, or destroy)
+  if err and session.revocation_fail_mode == "closed" and is_revocation_store_error(err) then
     log(ERROR, "Error starting session: " .. err)
     return session, err
   end
@@ -317,9 +340,12 @@ local function openidc_start_session(session_opts, open_only)
   return session, nil
 end
 
--- destroy an open session; propagate destroy() failures
+-- destroy an open session, also one that another request has already saved (a stale
+-- session, with `exchange_once`), as destroying it revokes the sessions saved from it;
+-- propagate destroy() failures
 local function openidc_destroy_session(session)
-  if session and session.state == "open" and is_session_present(session) then
+  if session and (session.state == "open" or session.state == "stale")
+      and is_session_present(session) then
     local ok, err = session:destroy()
     if not ok then
       log(ERROR, "failed to destroy session: " .. err)
@@ -725,7 +751,9 @@ local function openidc_authorize(opts, session, target_url, prompt)
   local res
   res, err = session:save()
   if err then
+    -- the state of the flow is not stored, so the callback could not be matched
     log(WARN, "unable to save session: " .. err)
+    return err
   end
 
   if opts.use_par then
@@ -1786,7 +1814,9 @@ local function openidc_authorization_response(opts, session)
   local res
   res, err = session:save()
   if err then
+    -- without the session cookie the user would be sent to the login again
     log(WARN, "unable to save session: " .. err)
+    return nil, err, original_url, session
   end
 
   -- redirect to the URL that was accessed originally
@@ -1913,10 +1943,7 @@ local function openidc_logout(opts, session)
     end
   end
 
-  err = openidc_destroy_session(session)
-  if err then
-    return err
-  end
+  local destroy_err = openidc_destroy_session(session)
 
   if opts.revoke_tokens_on_logout then
     log(DEBUG, "revoke_tokens_on_logout is enabled. " ..
@@ -1927,6 +1954,12 @@ local function openidc_logout(opts, session)
     if access_token then
       openidc_revoke_token(opts, "access_token", access_token)
     end
+  end
+
+  -- the session cookies are cleared even when the session could not be revoked, so
+  -- the tokens are revoked above, but the failure is reported instead of redirecting
+  if destroy_err then
+    return destroy_err
   end
 
   if request_prefers_png_over_html() then
@@ -2059,6 +2092,13 @@ local function openidc_access_token(opts, session, try_to_renew)
   local res
   res, err = session:save()
   if err then
+    -- with `exchange_once` another request has already saved the session and sends
+    -- its new cookie, so this request goes on with the tokens it has just got
+    if session:is_stale() then
+      log(DEBUG, "session was already saved by another request: " .. err)
+      return session:get("access_token"), nil
+    end
+
     log(ERROR, "failed to save session: " .. err)
     return nil, err
   end
