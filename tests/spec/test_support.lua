@@ -103,6 +103,7 @@ local DEFAULT_REVOCATION_FAIL_MODE = '"closed"'
 local DEFAULT_REVOCATION_SET_FAILS = "false"
 local DEFAULT_REVOCATION_ROLLING_TIMEOUT = "nil"
 local DEFAULT_REVOCATION_EXCHANGE_ONCE = "false"
+local DEFAULT_REVOCATION_STALE_TTL = "30"
 local DEFAULT_SESSION_START_FAILS = "false"
 
 local DEFAULT_INIT_TEMPLATE = [[
@@ -191,7 +192,7 @@ if REVOCATION_TEST_ENABLED then
     revocation_error_cache_ttl = 0,
     revocation_fail_mode = REVOCATION_FAIL_MODE,
     exchange_once = REVOCATION_EXCHANGE_ONCE,
-    stale_ttl = 30,
+    stale_ttl = REVOCATION_STALE_TTL,
     revocation = {
       -- only if the key does not exist yet, which `exchange_once` needs
       add = function(_, _, key, value, ttl)
@@ -819,6 +820,8 @@ local function write_template(out, template, custom_config)
       (custom_config["revocation_test"].set_fails and "true" or "false") or DEFAULT_REVOCATION_SET_FAILS)
     :gsub("REVOCATION_EXCHANGE_ONCE", custom_config["revocation_test"] and
       tostring(custom_config["revocation_test"].exchange_once == true) or DEFAULT_REVOCATION_EXCHANGE_ONCE)
+    :gsub("REVOCATION_STALE_TTL", custom_config["revocation_test"] and
+      tostring(custom_config["revocation_test"].stale_ttl or DEFAULT_REVOCATION_STALE_TTL) or DEFAULT_REVOCATION_STALE_TTL)
     :gsub("REVOCATION_ROLLING_TIMEOUT", custom_config["revocation_test"] and
       tostring(custom_config["revocation_test"].rolling_timeout) or DEFAULT_REVOCATION_ROLLING_TIMEOUT)
     :gsub("SESSION_START_FAILS", custom_config["session_start_fails"] and "true" or DEFAULT_SESSION_START_FAILS)

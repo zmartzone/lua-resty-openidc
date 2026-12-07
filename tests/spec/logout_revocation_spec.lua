@@ -312,3 +312,46 @@ describe("when revocation_fail_mode is closed and the revocation store cannot cl
     assert.is_nil(string.find(body, "hello, world!", 1, true))
   end)
 end)
+
+-- needs lua-resty-session with `exchange_once`
+describe("when a cookie that was exchanged is presented again after stale_ttl", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    revocation_test = {
+      fail_mode = "closed",
+      exchange_once = true,
+      stale_ttl = 2,
+    },
+  })
+  teardown(test_support.stop_server)
+
+  local _, _, cookie = test_support.login()
+  os.execute("sleep 1.5")
+
+  -- refreshing the expired token saves the session, which exchanges the cookie
+  local _, refresh_status = http.request({
+    url = "http://127.0.0.1/default/t",
+    headers = { cookie = cookie },
+    redirect = false,
+  })
+
+  os.execute("sleep 3")
+
+  local _, replay_status = http.request({
+    url = "http://127.0.0.1/default/t",
+    headers = { cookie = cookie },
+    redirect = false,
+  })
+
+  it("the first request exchanged the session", function()
+    assert.are.equals(200, refresh_status)
+  end)
+
+  it("does not authenticate the replay", function()
+    assert.are_not.equals(200, replay_status)
+  end)
+
+  it("logs that an exchanged session was used again", function()
+    assert.error_log_contains("an exchanged session was used again")
+  end)
+end)
