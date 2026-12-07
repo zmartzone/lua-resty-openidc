@@ -401,22 +401,21 @@ session:close()
 
 With a `lua-resty-session` (4.5.0 or later) cookie session that has a
 [`revocation`](https://github.com/bungle/lua-resty-session#session-revocation-configuration)
-storage, logout revokes the session in the cookie sent with the request, and with
-`exchange_once` also the sessions saved from it, even when the cookie is stale because
-another request has refreshed the session. A request that finds the session already saved
-by another request, because the access token was refreshed at the same time, goes on with
-the tokens it got and leaves the cookie of the other request in place.
+storage, logout revokes the session in the cookie sent with the request. With
+`exchange_once` it also revokes the sessions saved from it, even when the cookie is
+stale because another request refreshed the session. A request that finds the session
+already saved by another request goes on with the tokens it got.
 
 When the revocation storage is unavailable:
 
-* logout returns the error of destroying the session, in either `revocation_fail_mode`,
-  after it revoked the tokens (`revoke_tokens_on_logout`) and cleared the cookie; a request
-  with a copy of the cookie can retry it
-* `authenticate` returns the error of opening, saving or refreshing a session with
-  `revocation_fail_mode = "closed"`, instead of treating the user as logged out, and so does
-  starting or completing the authorization flow when the session cannot be saved
+* logout revokes the tokens (`revoke_tokens_on_logout`), clears the cookie and returns the
+  error, in either `revocation_fail_mode`; a retry with a copy of the cookie finishes it
+* with `revocation_fail_mode = "closed"`, `authenticate` returns the error instead of
+  treating the user as logged out
+* starting or completing the authorization flow returns the error when the session cannot
+  be saved
 
-A session cookie that is used again after `stale_ttl` is rejected, and a warning is logged.
+A cookie that is used again after `stale_ttl` is rejected, and a warning is logged.
 
 ## Caching
 
