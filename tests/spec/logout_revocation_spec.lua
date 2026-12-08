@@ -353,7 +353,7 @@ describe("when a cookie that was exchanged is presented again after stale_ttl", 
   end)
 end)
 
-describe("when a logout presents a stale cookie after the tokens were refreshed twice and revoke_tokens_on_logout is set", function()
+describe("when a logout presents a stale cookie and revoke_tokens_on_logout is set", function()
   test_support.start_server({
     token_response_expires_in = 0,
     token_rotation = true,

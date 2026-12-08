@@ -324,7 +324,7 @@ local function openidc_start_session(session_opts, open_only)
     return nil, err
   end
 
-  -- an exchanged cookie used again after stale_ttl is rejected; make that visible
+  -- an exchanged cookie that is used again after stale_ttl is rejected
   if session:is_reused() then
     log(WARN, "an exchanged session was used again")
   end
@@ -338,8 +338,7 @@ local function openidc_start_session(session_opts, open_only)
   return session, nil
 end
 
--- destroy an open or stale session; with exchange_once this also revokes the sessions
--- that another request has saved from it; propagate destroy() failures
+-- destroy an open or stale session; propagate destroy() failures
 local function openidc_destroy_session(session)
   if session and (session.state == "open" or session.state == "stale")
       and is_session_present(session) then
@@ -748,7 +747,6 @@ local function openidc_authorize(opts, session, target_url, prompt)
   local res
   res, err = session:save()
   if err then
-    -- the callback could not be matched without the state
     log(WARN, "unable to save session: " .. err)
     return err
   end
@@ -1811,7 +1809,6 @@ local function openidc_authorization_response(opts, session)
   local res
   res, err = session:save()
   if err then
-    -- without the cookie the user would have to log in again
     log(WARN, "unable to save session: " .. err)
     return nil, err, original_url, session
   end
@@ -1925,17 +1922,11 @@ local function request_prefers_png_over_html()
   return false
 end
 
--- Refreshes of one session are serialized in the shared dictionary `refresh`, so that a
--- rotated refresh token is not used twice. The tokens of a refresh are kept under the
--- digest of the refresh token that was used, for as long as the cookie that carries it
--- can still be used (stale_ttl): a request with that cookie goes on with the new tokens,
--- and a logout revokes them. The dictionary is local to an NGINX instance.
+-- Refreshes of a refresh token are serialized in the shared dictionary `refresh`. The
+-- tokens of a refresh are kept under the digest of the refresh token that was used, so
+-- that a request with a stale cookie goes on with them and a logout revokes them.
 local function refresh_digest(refresh_token)
   return b64url(openidc_sha256(refresh_token))
-end
-
-local function refresh_result_ttl(opts, session)
-  return opts.refresh_result_ttl or session.stale_ttl or 10
 end
 
 local function publish_refresh_result(dict, result_key, json, ttl)
@@ -1945,9 +1936,8 @@ local function publish_refresh_result(dict, result_key, json, ttl)
   end
 end
 
--- The tokens that another request has refreshed from refresh_token, unless they cannot
--- be used: when the refresh token is not rotated the refresh token is still good, so
--- tokens that have expired since are refreshed again; a rotated refresh token is spent.
+-- the tokens that another request has refreshed from refresh_token; a rotated refresh
+-- token is spent, but tokens that have expired since a refresh without rotation are not used
 local function get_refresh_result(dict, result_key, opts, refresh_token)
   local value = dict:get(result_key)
   local published = value and cjson_s.decode(value)
@@ -1957,27 +1947,28 @@ local function get_refresh_result(dict, result_key, opts, refresh_token)
   end
   local rotated = json.refresh_token and json.refresh_token ~= refresh_token
   if rotated or published.at + openidc_access_token_expires_in(opts, json.expires_in) > ngx.time() then
-    return json
+    return json, published.at
   end
   dict:delete(result_key)
 end
 
--- returns "locked", or "completed" and the tokens of another refresh, or nil and an error
+-- returns "locked", or "completed" with the tokens of another refresh and the time of it,
+-- or nil and an error
 local function acquire_refresh_lock(dict, opts, refresh_token, lock_key, result_key, owner)
   local timeout, exptime = opts.refresh_lock_timeout or 5, opts.refresh_lock_exptime or 30
   local elapsed, step = 0, 0.001
   while true do
-    local json = get_refresh_result(dict, result_key, opts, refresh_token)
+    local json, at = get_refresh_result(dict, result_key, opts, refresh_token)
     if json then
-      return "completed", json
+      return "completed", json, at
     end
     local ok, err = dict:add(lock_key, owner, exptime)
     if ok then
       -- the previous owner publishes before it releases the lock
-      json = get_refresh_result(dict, result_key, opts, refresh_token)
+      json, at = get_refresh_result(dict, result_key, opts, refresh_token)
       if json then
         dict:delete(lock_key)
-        return "completed", json
+        return "completed", json, at
       end
       return "locked"
     end
@@ -1999,7 +1990,7 @@ end
 local function refreshed_tokens(refresh_token)
   local dict = ngx.shared.refresh
   local chain, seen = {}, {}
-  while dict and refresh_token and not seen[refresh_token] and #chain < 10 do
+  while dict and refresh_token and not seen[refresh_token] do
     seen[refresh_token] = true
     local value = dict:get("openidc-refresh-result:" .. refresh_digest(refresh_token))
     local published = value and cjson_s.decode(value)
@@ -2021,7 +2012,7 @@ local function revoke_tokens_and_refreshed(opts, refresh_token, access_token)
   if access_token then
     openidc_revoke_token(opts, "access_token", access_token)
   end
-  -- the cookie of a request can be stale, a session only learns that when it is saved
+  -- the cookie may be stale, which a session only learns when it is saved
   for _, json in ipairs(refreshed_tokens(refresh_token)) do
     if json.refresh_token and not revoked[json.refresh_token] then
       revoked[json.refresh_token] = true
@@ -2152,9 +2143,10 @@ local function openidc_access_token(opts, session, try_to_renew)
     local digest = refresh_digest(refresh_token)
     lock_key, result_key, owner = "openidc-refresh-lock:" .. digest,
       "openidc-refresh-result:" .. digest, openidc_random_jti()
-    local state, value = acquire_refresh_lock(dict, opts, refresh_token, lock_key, result_key, owner)
+    local state, value, at = acquire_refresh_lock(dict, opts, refresh_token, lock_key, result_key, owner)
     if state == "completed" then
       json = value
+      current_time = at
       log(DEBUG, "using the tokens that another request has already refreshed")
     elseif state ~= "locked" then
       log(WARN, "failed to acquire the refresh lock: " .. value .. "; refreshing without it")
@@ -2166,7 +2158,7 @@ local function openidc_access_token(opts, session, try_to_renew)
     if dict then
       -- publish before the release, so that a waiting request finds the tokens
       if not err then
-        publish_refresh_result(dict, result_key, json, refresh_result_ttl(opts, session))
+        publish_refresh_result(dict, result_key, json, session.stale_ttl)
       end
       if dict:get(lock_key) == owner then
         dict:delete(lock_key)

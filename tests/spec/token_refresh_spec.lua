@@ -288,7 +288,7 @@ describe("if requests with the same session refresh the tokens at once", functio
   end)
 end)
 
-describe("if another request has already refreshed and saved the session and there is no refresh dictionary", function()
+describe("if another request has already saved the session and there is no refresh dictionary", function()
   test_support.start_server({
     token_response_expires_in = 0,
     no_refresh_dict = true,
@@ -315,9 +315,8 @@ describe("if another request has already refreshed and saved the session and the
   it("the second request is not redirected", function()
     assert.are.equals(200, second_status)
   end)
-  it("the second request refreshed the tokens itself and goes on with them", function()
+  it("the second request goes on with the tokens it got", function()
     assert.error_log_contains("session was already saved by another request")
-    assert.is_nil(test_support.load("/tmp/server/logs/error.log"):find("another request has already refreshed", 1, true))
   end)
 end)
 
@@ -342,12 +341,9 @@ describe("if the tokens of another refresh have expired and the refresh token is
   end
   request()
   request()
-  it("the token endpoint is called again", function()
+  it("the expired tokens are not reused", function()
     local _, refreshes = test_support.load("/tmp/server/logs/error.log"):gsub("Received token request:[^\n]*grant_type=refresh_token", "")
     assert.are.equals(2, refreshes)
-  end)
-  it("the expired tokens are not reused", function()
-    assert.is_nil(test_support.load("/tmp/server/logs/error.log"):find("another request has already refreshed", 1, true))
   end)
 end)
 

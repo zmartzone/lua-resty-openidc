@@ -1,17 +1,10 @@
 12/02/2026
-- go on with the refreshed tokens when another request has already saved the session
-  (`exchange_once` of lua-resty-session), instead of redirecting the user to the OP
-- on logout, revoke the sessions that another request has already saved from the session
-  of the cookie (`exchange_once` of lua-resty-session)
-- return every closed-mode revocation store failure of lua-resty-session from `authenticate`
-- return the failure of saving the session at the start and at the end of the authorization flow
-- on logout, revoke the tokens (`revoke_tokens_on_logout`) even when the session cannot be
-  destroyed, then return the destroy failure
-- log a warning when an exchanged session cookie is used again
-- serialize the refreshes of one refresh token with the shared dictionary `refresh`, so that
-  concurrent requests do not use a rotated refresh token twice, and revoke the tokens that
-  other requests have refreshed from the cookie of a logout
-- require lua-resty-session 4.5.0-1
+- go on with the refreshed tokens when another request has already saved the
+  session instead of redirecting the user to the OP, and serialize concurrent
+  refreshes of a refresh token with the shared dictionary `refresh`
+- on logout, revoke the sessions and the tokens that other requests have saved
+  from the cookie; return the failure of saving or destroying a session
+- require lua-resty-session 4.5.0-1; see #582; thanks @Hockenba
 
 11/29/2026
 - require lua-resty-jwt 0.4.0 or later
