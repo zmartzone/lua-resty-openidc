@@ -250,7 +250,7 @@ http {
     lua_shared_dict introspection INTROSPECTION_SHARED_DICT_SIZE;
     lua_shared_dict jwt_verification 1m;
     lua_shared_dict revocation_test 1m;
-    lua_shared_dict refresh 1m;
+    REFRESH_SHARED_DICT
     init_by_lua_block {
         test_globals = require("test_globals")
     }
@@ -406,7 +406,9 @@ http {
                     ngx.exit(400)
                   end
                   access_token = access_token .. "2"
-                  refresh_token = refresh_token .. "2"
+                  if not REFRESH_KEEPS_TOKEN then
+                    refresh_token = refresh_token .. "2"
+                  end
                 end
                 local jwt_token
                 if NONE_ALG_ID_TOKEN_SIGNATURE then
@@ -913,6 +915,8 @@ local function write_template(out, template, custom_config)
     :gsub("REVOCATION_ROLLING_TIMEOUT", custom_config["revocation_test"] and
       tostring(custom_config["revocation_test"].rolling_timeout) or DEFAULT_REVOCATION_ROLLING_TIMEOUT)
     :gsub("TOKEN_ROTATION", custom_config["token_rotation"] and "true" or DEFAULT_TOKEN_ROTATION)
+    :gsub("REFRESH_SHARED_DICT", custom_config["no_refresh_dict"] and "" or "lua_shared_dict refresh 1m;")
+    :gsub("REFRESH_KEEPS_TOKEN", custom_config["refresh_keeps_token"] and "true" or "false")
     :gsub("SESSION_SAVE_FAILS", custom_config["session_save_fails"] and "true" or DEFAULT_SESSION_SAVE_FAILS)
     :gsub("SESSION_START_FAILS", custom_config["session_start_fails"] and "true" or DEFAULT_SESSION_START_FAILS)
   out:write(content)

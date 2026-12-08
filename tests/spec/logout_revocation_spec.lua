@@ -230,7 +230,6 @@ describe("when a logout opens a session that is due for a rolling refresh", func
   end)
 end)
 
--- needs lua-resty-session with `exchange_once`
 describe("when a logout presents a session that another request has already saved", function()
   test_support.start_server({
     token_response_expires_in = 0,
@@ -277,7 +276,6 @@ describe("when a logout presents a session that another request has already save
   end)
 end)
 
--- needs lua-resty-session with `exchange_once`
 describe("when revocation_fail_mode is closed and the revocation store cannot claim the exchange of a session", function()
   test_support.start_server({
     revocation_test = {
@@ -313,7 +311,6 @@ describe("when revocation_fail_mode is closed and the revocation store cannot cl
   end)
 end)
 
--- needs lua-resty-session with `exchange_once`
 describe("when a cookie that was exchanged is presented again after stale_ttl", function()
   test_support.start_server({
     token_response_expires_in = 0,
@@ -356,7 +353,6 @@ describe("when a cookie that was exchanged is presented again after stale_ttl", 
   end)
 end)
 
--- needs lua-resty-session with `exchange_once`
 describe("when a logout presents a stale cookie after the tokens were refreshed twice and revoke_tokens_on_logout is set", function()
   test_support.start_server({
     token_response_expires_in = 0,

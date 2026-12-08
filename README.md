@@ -37,7 +37,7 @@ The dependencies above come automatically with [OpenResty](http://openresty.org/
 to install two extra pure-Lua dependencies that implement session management and HTTP client functions:
 
 - [`lua-resty-http`](https://github.com/pintsized/lua-resty-http)
-- [`lua-resty-session`](https://github.com/bungle/lua-resty-session)
+- [`lua-resty-session`](https://github.com/bungle/lua-resty-session) 4.5.0 or later
 
 Typically - when running as an OpenID Connect RP or an OAuth 2.0 server that consumes JWT
 access tokens - you'll also need to install the following dependency:
@@ -429,12 +429,26 @@ lua_shared_dict refresh 1m;
 
 Refreshes of the same refresh token then wait for each other, and the requests that
 waited go on with the tokens of the first refresh instead of calling the token endpoint.
-The refreshed tokens stay in the dictionary for `stale_ttl` of the session (or
-`opts.refresh_result_ttl` seconds), as long as a stale cookie can still be used. Logout
+The refreshed tokens stay in the dictionary for `opts.refresh_result_ttl` seconds (by
+default the `stale_ttl` of the session), as long as a stale cookie can still be used. Logout
 with `revoke_tokens_on_logout` revokes these tokens as well, so a stale cookie does not
 leave the latest tokens valid. Without the dictionary refreshes are not coordinated.
 `opts.refresh_lock_timeout` (default 5) and `opts.refresh_lock_exptime` (default 30)
 are the seconds to wait for another refresh and the lifetime of the lock.
+
+Things to know:
+
+* The dictionary is local to an NGINX instance. Instances that share a session cookie
+  (stateless sessions) do not coordinate their refreshes; only the revocation storage of
+  `lua-resty-session` is shared between them.
+* The dictionary holds the refreshed tokens in clear text, so do not share it with other
+  code. Each entry is a few kB and lives for `stale_ttl` seconds, so `1m` is enough for
+  a few hundred refreshes in that time.
+* A request that waits longer than `refresh_lock_timeout` refreshes without the lock.
+* When the refresh token is not rotated, tokens that have expired in the meantime are
+  not reused: the request refreshes again.
+* `revoke_tokens(opts, session)` revokes the tokens of the session only, not the ones
+  that other requests have refreshed from them.
 
 ## Caching
 
@@ -443,7 +457,8 @@ caches](https://github.com/openresty/lua-nginx-module/#lua_shared_dict)
 for several things. If you want it to use the caches, you must use
 `lua_shared_dict` in your `nginx.conf` file.
 
-Currently up to four caches are used
+Currently up to four caches are used (and the `refresh` dictionary, see
+[Concurrent refreshes](#concurrent-refreshes))
 
 * the cache named `discovery` stores the OpenID Connect Disovery
   metadata of your OpenID Connect Provider. Cache items expire after
