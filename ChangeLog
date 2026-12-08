@@ -8,6 +8,9 @@
 - on logout, revoke the tokens (`revoke_tokens_on_logout`) even when the session cannot be
   destroyed, then return the destroy failure
 - log a warning when an exchanged session cookie is used again
+- serialize the refreshes of one refresh token with the shared dictionary `refresh`, so that
+  concurrent requests do not use a rotated refresh token twice, and revoke the tokens that
+  other requests have refreshed from the cookie of a logout
 - require lua-resty-session 4.5.0-1
 
 11/29/2026

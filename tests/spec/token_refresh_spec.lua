@@ -238,3 +238,54 @@ describe("if another request has already refreshed and saved the session", funct
     assert.error_log_contains("session was already saved by another request")
   end)
 end)
+
+-- needs lua-resty-session with `exchange_once`
+describe("if requests with the same session refresh the tokens at once", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    token_rotation = true,
+    delay_response = { token = 500 },
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 1.5")
+  local results = test_support.parallel("/default/t", cookies, 4)
+  local state = test_support.rotation_state()
+  local function saved_cookie()
+    for _, result in ipairs(results) do
+      if result.cookie then
+        return type(result.cookie) == "table" and result.cookie[1]:match("^[^;]+") or result.cookie:match("^[^;]+")
+      end
+    end
+  end
+  it("none of the requests is redirected", function()
+    for _, result in ipairs(results) do
+      assert.are.equals(200, result.status)
+    end
+  end)
+  it("the token endpoint is called once", function()
+    assert.are.equals(1, state.calls)
+  end)
+  it("the refresh token is not used concurrently", function()
+    assert.is_false(state.concurrent)
+  end)
+  it("the token family is not revoked", function()
+    assert.is_false(state.family_revoked)
+  end)
+  it("a request that is made later can use the session", function()
+    local cookie = saved_cookie()
+    assert.is_not_nil(cookie)
+    os.execute("sleep 1.5")
+    local _, status = http.request({
+      url = "http://localhost/default/t",
+      redirect = false,
+      headers = { cookie = cookie },
+    })
+    assert.are.equals(200, status)
+    assert.is_false(test_support.rotation_state().family_revoked)
+    assert.are.equals(2, test_support.rotation_state().calls)
+  end)
+end)

@@ -355,3 +355,67 @@ describe("when a cookie that was exchanged is presented again after stale_ttl", 
     assert.error_log_contains("an exchanged session was used again")
   end)
 end)
+
+-- needs lua-resty-session with `exchange_once`
+describe("when a logout presents a stale cookie after the tokens were refreshed twice and revoke_tokens_on_logout is set", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    token_rotation = true,
+    oidc_opts = {
+      revoke_tokens_on_logout = true,
+      discovery = {
+        revocation_endpoint = "http://127.0.0.1/revocation",
+      },
+    },
+    revocation_test = {
+      fail_mode = "closed",
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+
+  local _, _, cookie = test_support.login()
+  os.execute("sleep 1.5")
+
+  -- a request refreshes the tokens (r0 and a0 become r1 and a1) and saves the session
+  local _, refresh_status, refresh_headers = http.request({
+    url = "http://127.0.0.1/default/t",
+    headers = { cookie = cookie },
+    redirect = false,
+  })
+  os.execute("sleep 1.5")
+  -- and another one refreshes them again with the saved session (r2 and a2)
+  http.request({
+    url = "http://127.0.0.1/default/t",
+    headers = { cookie = refresh_headers["set-cookie"]:match("^[^;]+") },
+    redirect = false,
+  })
+
+  -- the logout still carries the first cookie
+  local _, logout_status = http.request({
+    url = "http://127.0.0.1/default/logout",
+    headers = { cookie = cookie },
+    redirect = false,
+  })
+
+  it("the other requests refreshed the tokens", function()
+    assert.are.equals(200, refresh_status)
+    assert.are.equals(2, test_support.rotation_state().calls)
+  end)
+
+  it("logout completes", function()
+    assert.are.equals(200, logout_status)
+  end)
+
+  it("revokes the tokens of the cookie", function()
+    assert.error_log_contains("[ &]token=r0[&,]")
+    assert.error_log_contains("[ &]token=a0[&,]")
+  end)
+
+  it("revokes the tokens that the other requests have saved", function()
+    assert.error_log_contains("[ &]token=r1[&,]")
+    assert.error_log_contains("[ &]token=a1[&,]")
+    assert.error_log_contains("[ &]token=r2[&,]")
+    assert.error_log_contains("[ &]token=a2[&,]")
+  end)
+end)
