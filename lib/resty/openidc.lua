@@ -1973,8 +1973,8 @@ end
 
 -- release the lock, and leave the outcome for the requests that waited for it: a request that
 -- takes over the lock must know that the owner finished, and that it did not fail
-local function release_refresh_lock(dict, lock_key, owner, exptime, outcome)
-  dict:set("openidc-refresh-done:" .. owner, outcome, exptime)
+local function release_refresh_lock(dict, lock_key, owner, outcome)
+  dict:set("openidc-refresh-done:" .. owner, outcome, 10)
   if dict:get(lock_key) == owner then
     dict:delete(lock_key)
   end
@@ -1998,7 +1998,7 @@ local function acquire_refresh_lock(dict, opts, refresh_token, lock_key, result_
       -- the previous owner publishes before it releases the lock
       json, at, expired = get_refresh_result(dict, result_key, opts, refresh_token)
       if json then
-        release_refresh_lock(dict, lock_key, owner, exptime, "ok")
+        release_refresh_lock(dict, lock_key, owner, "ok")
         return "completed", json, at, expired
       end
       -- the lock that was waited for is free: its owner is done, or the lock has expired
@@ -2071,7 +2071,7 @@ local function refresh_tokens(opts, session, body)
           publish_refresh_result(dict, result_key, json, session.stale_ttl)
         end
       end
-      release_refresh_lock(dict, lock_key, owner, refresh_lock_exptime(opts), err and tostring(err) or "ok")
+      release_refresh_lock(dict, lock_key, owner, err and tostring(err) or "ok")
       if not err and dict:get(logout_key) then
         -- a logout started while the token endpoint was called
         openidc_revoke_token(opts, "refresh_token", json.refresh_token)

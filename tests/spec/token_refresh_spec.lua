@@ -318,6 +318,9 @@ describe("if another request has already saved the session and there is no refre
   it("the second request goes on with the tokens it got", function()
     assert.error_log_contains("session was already saved by another request")
   end)
+  it("a warning says that the refreshes are not coordinated", function()
+    assert.error_log_contains("the shared dictionary `refresh` is not declared")
+  end)
 end)
 
 describe("if the tokens of another refresh have expired and the refresh token is not rotated", function()

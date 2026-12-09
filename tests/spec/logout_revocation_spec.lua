@@ -458,3 +458,35 @@ describe("when a logout starts while a refresh of the tokens is in progress", fu
     assert.is_false(test_support.rotation_state().family_revoked)
   end)
 end)
+
+describe("when a logout does not wait for a refresh that is in progress", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    delay_response = { token = 2000 },
+    oidc_opts = {
+      revoke_tokens_on_logout = true,
+      refresh_lock_timeout = 0.3,
+      discovery = {
+        revocation_endpoint = "http://127.0.0.1/revocation",
+      },
+    },
+    revocation_test = {
+      fail_mode = "closed",
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+
+  local _, _, cookie = test_support.login()
+  os.execute("sleep 2")
+
+  local results = test_support.race("/default/t", "/default/logout", 500, cookie)
+
+  it("the refresh revokes the tokens that it got", function()
+    assert.are_not.equals(200, results[1].status)
+    assert.are.equals(200, results[2].status)
+    assert.error_log_contains("[ &]token=r1[&,]")
+    assert.error_log_contains("[ &]token=a1[&,]")
+  end)
+end)
