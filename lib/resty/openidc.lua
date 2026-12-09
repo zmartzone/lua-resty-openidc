@@ -1971,6 +1971,15 @@ local function get_refresh_result(dict, result_key, opts, refresh_token)
   dict:delete(result_key)
 end
 
+-- release the lock, and leave the outcome for the requests that waited for it: a request that
+-- takes over the lock must know that the owner finished, and that it did not fail
+local function release_refresh_lock(dict, lock_key, owner, exptime, outcome)
+  dict:set("openidc-refresh-done:" .. owner, outcome, exptime)
+  if dict:get(lock_key) == owner then
+    dict:delete(lock_key)
+  end
+end
+
 -- returns "locked", or "completed" with the tokens of another refresh, the time of it and
 -- whether they have expired, or nil and an error; never goes on without the lock, as a refresh
 -- token that is used twice can revoke the tokens of the user
@@ -1978,6 +1987,7 @@ local function acquire_refresh_lock(dict, opts, refresh_token, lock_key, result_
   local timeout, exptime = opts.refresh_lock_timeout or refresh_lock_exptime(opts),
     refresh_lock_exptime(opts)
   local elapsed, step = 0, 0.001
+  local observed
   while true do
     local json, at, expired = get_refresh_result(dict, result_key, opts, refresh_token)
     if json then
@@ -1988,14 +1998,22 @@ local function acquire_refresh_lock(dict, opts, refresh_token, lock_key, result_
       -- the previous owner publishes before it releases the lock
       json, at, expired = get_refresh_result(dict, result_key, opts, refresh_token)
       if json then
-        dict:delete(lock_key)
+        release_refresh_lock(dict, lock_key, owner, exptime, "ok")
         return "completed", json, at, expired
+      end
+      -- the lock that was waited for is free: its owner is done, or the lock has expired
+      local outcome = observed and dict:get("openidc-refresh-done:" .. observed)
+      if observed and outcome ~= "ok" then
+        dict:delete(lock_key)
+        return nil, outcome and ("the refresh of another request failed: " .. outcome) or
+          "the refresh of another request did not finish"
       end
       return "locked"
     end
     if err ~= "exists" then
       return nil, err
     end
+    observed = dict:get(lock_key) or observed
     if elapsed >= timeout then
       return nil, "timeout"
     end
@@ -2053,9 +2071,7 @@ local function refresh_tokens(opts, session, body)
           publish_refresh_result(dict, result_key, json, session.stale_ttl)
         end
       end
-      if dict:get(lock_key) == owner then
-        dict:delete(lock_key)
-      end
+      release_refresh_lock(dict, lock_key, owner, refresh_lock_exptime(opts), err and tostring(err) or "ok")
       if not err and dict:get(logout_key) then
         -- a logout started while the token endpoint was called
         openidc_revoke_token(opts, "refresh_token", json.refresh_token)

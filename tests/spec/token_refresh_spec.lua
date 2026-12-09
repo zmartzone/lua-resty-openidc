@@ -409,3 +409,50 @@ describe("if the tokens of another refresh have expired and the refresh token is
     assert.is_false(state.family_revoked)
   end)
 end)
+
+describe("if the lock of a refresh expires while the refresh is in progress", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    delay_response = { token = 2500 },
+    oidc_opts = {
+      refresh_lock_exptime = 1,
+    },
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 2")
+  local results = test_support.parallel("/default/t", cookies, 2)
+  local state = test_support.rotation_state()
+  it("the request that waited does not use the refresh token again", function()
+    assert.error_log_contains("the refresh of another request did not finish")
+    assert.are.equals(1, state.calls)
+    assert.is_false(state.family_revoked)
+  end)
+end)
+
+describe("if the refresh of a request fails while others wait for it", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    refreshing_token_fails = "true",
+    delay_response = { token = 1000 },
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 2")
+  local results = test_support.parallel("/default/t", cookies, 3)
+  it("the requests that waited do not try the refresh token again", function()
+    local _, refreshes = test_support.load("/tmp/server/logs/error.log"):gsub("Received token request:[^\n]*grant_type=refresh_token", "")
+    assert.are.equals(1, refreshes)
+    assert.error_log_contains("the refresh of another request failed")
+    for _, result in ipairs(results) do
+      assert.are_not.equals(200, result.status)
+    end
+  end)
+end)

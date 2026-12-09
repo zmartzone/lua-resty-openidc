@@ -440,8 +440,9 @@ Currently up to five caches are used
   access token within an NGINX instance. Requests with the same refresh token
   wait for the first one and use its tokens, so a rotated refresh token is not
   used twice. A request that cannot get the lock within
-  `opts.refresh_lock_timeout` seconds fails to refresh, and the user is sent to
-  the OP, instead of using a refresh token that is spent. The lock lasts
+  `opts.refresh_lock_timeout` seconds, or that waited for a refresh that failed
+  or did not finish, fails to refresh and the user is sent to the OP, instead
+  of using a refresh token that may be spent. The lock lasts
   `opts.refresh_lock_exptime` seconds, by default the longest a call of the
   token endpoint can take with `opts.timeout`; it must not be shorter. The
   tokens are kept for the `stale_ttl` of the session, so that a request with a
