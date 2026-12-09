@@ -415,3 +415,46 @@ describe("when a logout presents a stale cookie and revoke_tokens_on_logout is s
     assert.error_log_contains("[ &]token=a2[&,]")
   end)
 end)
+
+describe("when a logout starts while a refresh of the tokens is in progress", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    delay_response = { token = 2000 },
+    oidc_opts = {
+      revoke_tokens_on_logout = true,
+      discovery = {
+        revocation_endpoint = "http://127.0.0.1/revocation",
+      },
+    },
+    revocation_test = {
+      fail_mode = "closed",
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+
+  local _, _, cookie = test_support.login()
+  os.execute("sleep 2")
+
+  -- the logout comes while the token endpoint still answers the refresh (r1 and a1)
+  local results = test_support.race("/default/t", "/default/logout", 500, cookie)
+
+  it("the refresh does not go on", function()
+    assert.are_not.equals(200, results[1].status)
+  end)
+
+  it("logout completes", function()
+    assert.are.equals(200, results[2].status)
+  end)
+
+  it("revokes the tokens of the refresh", function()
+    assert.error_log_contains("[ &]token=r1[&,]")
+    assert.error_log_contains("[ &]token=a1[&,]")
+  end)
+
+  it("does not use a refresh token twice", function()
+    assert.are.equals(1, test_support.rotation_state().calls)
+    assert.is_false(test_support.rotation_state().family_revoked)
+  end)
+end)

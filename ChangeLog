@@ -1,9 +1,11 @@
 12/02/2026
 - go on with the refreshed tokens when another request has already saved the
   session instead of redirecting the user to the OP, and serialize concurrent
-  refreshes of a refresh token with the shared dictionary `refresh`
+  refreshes of a refresh token with the shared dictionary `refresh`, failing
+  the refresh that cannot get the lock instead of using the refresh token again
 - on logout, revoke the sessions and the tokens that other requests have saved
-  from the cookie; return the failure of saving or destroying a session
+  from the cookie, also those of a refresh in progress; return the failure of
+  saving or destroying a session
 - require lua-resty-session 4.5.0-1; see #582; thanks @Hockenba
 
 11/29/2026

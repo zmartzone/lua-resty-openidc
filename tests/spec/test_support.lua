@@ -748,6 +748,28 @@ http {
             }
         }
 
+        location /race {
+            content_by_lua_block {
+                -- requests the first path at once and the second one after a delay, with the
+                -- cookie of this request
+                local http = require("resty.http")
+                local cookie = ngx.req.get_headers()["Cookie"]
+                local function request(path)
+                    local client = http.new()
+                    client:set_timeout(20000)
+                    local res, err = client:request_uri("http://127.0.0.1" .. path,
+                                                        { headers = { Cookie = cookie } })
+                    return res and { status = res.status, cookie = res.headers["Set-Cookie"] } or { err = err }
+                end
+                local first = ngx.thread.spawn(request, ngx.unescape_uri(ngx.var.arg_first))
+                ngx.sleep(tonumber(ngx.var.arg_delay) / 1000)
+                local second = ngx.thread.spawn(request, ngx.unescape_uri(ngx.var.arg_second))
+                local _, r1 = ngx.thread.wait(first)
+                local _, r2 = ngx.thread.wait(second)
+                ngx.say(test_globals.cjson.encode({ r1, r2 }))
+            }
+        }
+
         location /rotation-state {
             content_by_lua_block {
                 local state = ngx.shared.revocation_test
@@ -1010,6 +1032,19 @@ function test_support.parallel(path, cookie, n)
   local body = {}
   http.request({
     url = "http://127.0.0.1/parallel?n=" .. n .. "&path=" .. url.escape(path),
+    headers = { cookie = cookie },
+    sink = require("ltn12").sink.table(body),
+  })
+  return require("cjson").decode(table.concat(body))
+end
+
+-- requests the first path, and the second one after delay milliseconds, with the cookie;
+-- returns the status of each response and the cookie it set, if any
+function test_support.race(first, second, delay, cookie)
+  local body = {}
+  http.request({
+    url = "http://127.0.0.1/race?delay=" .. delay .. "&first=" .. url.escape(first) ..
+          "&second=" .. url.escape(second),
     headers = { cookie = cookie },
     sink = require("ltn12").sink.table(body),
   })

@@ -240,7 +240,7 @@ end)
 
 describe("if requests with the same session refresh the tokens at once", function()
   test_support.start_server({
-    token_response_expires_in = 0,
+    token_response_expires_in = 2,
     token_rotation = true,
     delay_response = { token = 500 },
     revocation_test = {
@@ -249,7 +249,7 @@ describe("if requests with the same session refresh the tokens at once", functio
   })
   teardown(test_support.stop_server)
   local _, _, cookies = test_support.login()
-  os.execute("sleep 1.5")
+  os.execute("sleep 2")
   local results = test_support.parallel("/default/t", cookies, 4)
   local state = test_support.rotation_state()
   local function saved_cookie()
@@ -276,7 +276,7 @@ describe("if requests with the same session refresh the tokens at once", functio
   it("a request that is made later can use the session", function()
     local cookie = saved_cookie()
     assert.is_not_nil(cookie)
-    os.execute("sleep 1.5")
+    os.execute("sleep 2")
     local _, status = http.request({
       url = "http://localhost/default/t",
       redirect = false,
@@ -349,7 +349,8 @@ end)
 
 describe("if a refresh does not get the lock in time", function()
   test_support.start_server({
-    token_response_expires_in = 0,
+    token_response_expires_in = 2,
+    token_rotation = true,
     delay_response = { token = 1500 },
     oidc_opts = {
       refresh_lock_timeout = 0.2,
@@ -360,12 +361,51 @@ describe("if a refresh does not get the lock in time", function()
   })
   teardown(test_support.stop_server)
   local _, _, cookies = test_support.login()
-  os.execute("sleep 1.5")
+  os.execute("sleep 2")
   local results = test_support.parallel("/default/t", cookies, 2)
-  it("the request goes on without the lock", function()
-    assert.error_log_contains("failed to acquire the refresh lock: timeout")
-    for _, result in ipairs(results) do
-      assert.are.equals(200, result.status)
-    end
+  local state = test_support.rotation_state()
+  it("the request that waited is not refreshed with the spent refresh token", function()
+    assert.error_log_contains("unable to coordinate the refresh: timeout")
+    assert.are.equals(1, state.calls)
+    assert.is_false(state.concurrent)
+    assert.is_false(state.family_revoked)
+  end)
+  it("only the request that refreshed goes on", function()
+    local statuses = { results[1].status, results[2].status }
+    table.sort(statuses)
+    assert.are.same({ 200, 302 }, statuses)
+  end)
+end)
+
+describe("if the tokens of another refresh have expired and the refresh token is rotated", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  local function request()
+    local _, status = http.request({
+      url = "http://localhost/default/t",
+      redirect = false,
+      headers = { cookie = cookies },
+    })
+    return status
+  end
+  os.execute("sleep 2")
+  local first_status = request()
+  -- the cookie is stale now, and the tokens of the first refresh have expired
+  os.execute("sleep 2")
+  local second_status = request()
+  local state = test_support.rotation_state()
+  it("the latest refresh token gets the second request new tokens", function()
+    assert.are.equals(200, first_status)
+    assert.are.equals(200, second_status)
+    assert.are.equals(2, state.calls)
+    assert.are.equals("r2", state.current)
+    assert.is_false(state.family_revoked)
   end)
 end)

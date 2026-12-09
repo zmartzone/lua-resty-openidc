@@ -439,11 +439,18 @@ Currently up to five caches are used
 * the cache named `refresh` coordinates concurrent refreshes of an expired
   access token within an NGINX instance. Requests with the same refresh token
   wait for the first one and use its tokens, so a rotated refresh token is not
-  used twice. The tokens are kept for the `stale_ttl` of the session, so that
-  a logout with `revoke_tokens_on_logout` revokes them too. A request that
-  waits longer than `opts.refresh_lock_timeout` seconds (default 5) refreshes
-  without the lock; `opts.refresh_lock_exptime` (default 30) is the lifetime
-  of the lock. This cache will contain one entry per refreshed token for a few
+  used twice. A request that cannot get the lock within
+  `opts.refresh_lock_timeout` seconds fails to refresh, and the user is sent to
+  the OP, instead of using a refresh token that is spent. The lock lasts
+  `opts.refresh_lock_exptime` seconds, by default the longest a call of the
+  token endpoint can take with `opts.timeout`; it must not be shorter. The
+  tokens are kept for the `stale_ttl` of the session, so that a request with a
+  stale cookie goes on with them and a logout with `revoke_tokens_on_logout`
+  revokes them too, also when the refresh is still in progress. The cache is
+  local to an NGINX instance: refreshes are only coordinated when the requests
+  of a session reach the same instance, for example with sticky routing. A
+  warning is logged when the cache is not declared and refreshes are not
+  coordinated. This cache will contain one entry per refreshed token for a few
   seconds - usually this will be a few kB per token.
 
 ## Caching of Introspection and JWT Verification Results
