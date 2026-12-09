@@ -404,7 +404,7 @@ caches](https://github.com/openresty/lua-nginx-module/#lua_shared_dict)
 for several things. If you want it to use the caches, you must use
 `lua_shared_dict` in your `nginx.conf` file.
 
-Currently up to four caches are used
+Currently up to five caches are used
 
 * the cache named `discovery` stores the OpenID Connect Disovery
   metadata of your OpenID Connect Provider. Cache items expire after
@@ -436,6 +436,23 @@ Currently up to four caches are used
   expires. Tokens with unknown expiry are not cached for two
   minutes. This cache will contain one entry per verified JWT -
   usually this will be a few kB per token.
+* the cache named `refresh` coordinates concurrent refreshes of an expired
+  access token within an NGINX instance. Requests with the same refresh token
+  wait for the first one and use its tokens, so a rotated refresh token is not
+  used twice. A request that cannot get the lock within
+  `opts.refresh_lock_timeout` seconds, or that waited for a refresh that failed
+  or did not finish, fails to refresh and the user is sent to the OP, instead
+  of using a refresh token that may be spent. The lock lasts
+  `opts.refresh_lock_exptime` seconds, by default the longest a call of the
+  token endpoint can take with `opts.timeout`; it must not be shorter. The
+  tokens are kept for the `stale_ttl` of the session, so that a request with a
+  stale cookie goes on with them and a logout with `revoke_tokens_on_logout`
+  revokes them too, also when the refresh is still in progress. The cache is
+  local to an NGINX instance: refreshes are only coordinated when the requests
+  of a session reach the same instance, for example with sticky routing. A
+  warning is logged when the cache is not declared and refreshes are not
+  coordinated. This cache will contain one entry per refreshed token for a few
+  seconds - usually this will be a few kB per token.
 
 ## Caching of Introspection and JWT Verification Results
 

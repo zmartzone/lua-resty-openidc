@@ -102,7 +102,11 @@ local DEFAULT_REVOCATION_TEST_ENABLED = "false"
 local DEFAULT_REVOCATION_FAIL_MODE = '"closed"'
 local DEFAULT_REVOCATION_SET_FAILS = "false"
 local DEFAULT_REVOCATION_ROLLING_TIMEOUT = "nil"
+local DEFAULT_REVOCATION_EXCHANGE_ONCE = "false"
+local DEFAULT_REVOCATION_STALE_TTL = "30"
 local DEFAULT_SESSION_START_FAILS = "false"
+local DEFAULT_TOKEN_ROTATION = "false"
+local DEFAULT_SESSION_SAVE_FAILS = "false"
 
 local DEFAULT_INIT_TEMPLATE = [[
 local test_globals = {}
@@ -115,6 +119,17 @@ end
 if SESSION_START_FAILS then
   require("resty.session").start = function()
     return nil, "session start failed"
+  end
+end
+if SESSION_SAVE_FAILS then
+  -- the saves of the sessions fail once /fail-session-saves has been requested
+  local session_methods = getmetatable(require("resty.session").new()).__index
+  local save = session_methods.save
+  session_methods.save = function(self, ...)
+    if ngx.shared.revocation_test:get("fail_saves") then
+      return nil, "session save failed"
+    end
+    return save(self, ...)
   end
 end
 test_globals.oidc = require "resty.openidc"
@@ -189,7 +204,17 @@ if REVOCATION_TEST_ENABLED then
     revocation_cache_ttl = 0,
     revocation_error_cache_ttl = 0,
     revocation_fail_mode = REVOCATION_FAIL_MODE,
+    exchange_once = REVOCATION_EXCHANGE_ONCE,
+    stale_ttl = REVOCATION_STALE_TTL,
     revocation = {
+      -- only if the key does not exist yet, which `exchange_once` needs
+      add = function(_, _, key, value, ttl)
+        if revoked:get("fail_adds") then
+          return nil, "connection refused"
+        end
+        local ok = revoked:add(key, value, ttl)
+        return ok
+      end,
       set = function(_, _, key, value, ttl)
         if REVOCATION_SET_FAILS then
           return nil, "connection refused"
@@ -225,6 +250,7 @@ http {
     lua_shared_dict introspection INTROSPECTION_SHARED_DICT_SIZE;
     lua_shared_dict jwt_verification 1m;
     lua_shared_dict revocation_test 1m;
+    REFRESH_SHARED_DICT
     init_by_lua_block {
         test_globals = require("test_globals")
     }
@@ -344,18 +370,45 @@ http {
                 end
                 local access_token = "a_token"
                 local refresh_token = "r_token"
+                local state = ngx.shared.revocation_test
+                if TOKEN_ROTATION then
+                  -- refresh token rotation with reuse detection: a refresh token that is
+                  -- not the current one revokes the family, as does a concurrent refresh
+                  access_token, refresh_token = "a0", "r0"
+                  if args.grant_type == "authorization_code" then
+                    state:set("rotation_current", 0)
+                  else
+                    state:incr("rotation_calls", 1, 0)
+                    local inflight = state:incr("rotation_inflight", 1, 0)
+                    if inflight > 1 then
+                      state:set("rotation_concurrent", true)
+                    end
+                    local current = state:get("rotation_current")
+                    if state:get("rotation_family_revoked") or args.refresh_token ~= "r" .. current then
+                      state:set("rotation_family_revoked", true)
+                      state:incr("rotation_inflight", -1)
+                      ngx.status = 400
+                      ngx.say('{"error":"invalid_grant","error_description":"Refresh token reuse detected"}')
+                      ngx.exit(400)
+                    end
+                    current = state:incr("rotation_current", 1)
+                    access_token, refresh_token = "a" .. current, "r" .. current
+                  end
+                end
                 if args.grant_type == "authorization_code" then
                   local nonce_file = assert(io.open("/tmp/nonce", "r"))
                   id_token.nonce = nonce_file:read("*all")
                   assert(nonce_file:close())
-                else
+                elseif not TOKEN_ROTATION then
                   if REFRESHING_TOKEN_FAILS then
                     ngx.status = 400
                     ngx.say('{"error":"invalid_grant","error_description":"Refresh token expired"}')
                     ngx.exit(400)
                   end
                   access_token = access_token .. "2"
-                  refresh_token = refresh_token .. "2"
+                  if not REFRESH_KEEPS_TOKEN then
+                    refresh_token = refresh_token .. "2"
+                  end
                 end
                 local jwt_token
                 if NONE_ALG_ID_TOKEN_SIGNATURE then
@@ -386,6 +439,9 @@ http {
                   ngx.header["DPoP-Nonce"] = TOKEN_DPOP_NONCE_SUCCESS
                 end
                 test_globals.delay(TOKEN_DELAY_RESPONSE)
+                if TOKEN_ROTATION and args.grant_type ~= "authorization_code" then
+                  state:incr("rotation_inflight", -1)
+                end
                 ngx.say(test_globals.cjson.encode(token_response))
             }
         }
@@ -658,6 +714,74 @@ http {
           }
         }
 
+        location /fail-session-saves {
+            content_by_lua_block {
+                ngx.shared.revocation_test:set("fail_saves", true)
+                ngx.say("session saves now fail")
+            }
+        }
+
+        location /parallel {
+            content_by_lua_block {
+                -- requests the path with the cookie of this request, all at once
+                local http = require("resty.http")
+                local cookie = ngx.req.get_headers()["Cookie"]
+                local threads = {}
+                for i = 1, tonumber(ngx.var.arg_n) do
+                    threads[i] = ngx.thread.spawn(function()
+                        local client = http.new()
+                        client:set_timeout(20000)
+                        local res, err = client:request_uri("http://127.0.0.1" .. ngx.unescape_uri(ngx.var.arg_path),
+                                                            { headers = { Cookie = cookie } })
+                        if not res then
+                            return { err = err }
+                        end
+                        return { status = res.status, cookie = res.headers["Set-Cookie"] }
+                    end)
+                end
+                local results = {}
+                for i = 1, #threads do
+                    local _, result = ngx.thread.wait(threads[i])
+                    results[i] = result
+                end
+                ngx.say(test_globals.cjson.encode(results))
+            }
+        }
+
+        location /race {
+            content_by_lua_block {
+                -- requests the first path at once and the second one after a delay, with the
+                -- cookie of this request
+                local http = require("resty.http")
+                local cookie = ngx.req.get_headers()["Cookie"]
+                local function request(path)
+                    local client = http.new()
+                    client:set_timeout(20000)
+                    local res, err = client:request_uri("http://127.0.0.1" .. path,
+                                                        { headers = { Cookie = cookie } })
+                    return res and { status = res.status, cookie = res.headers["Set-Cookie"] } or { err = err }
+                end
+                local first = ngx.thread.spawn(request, ngx.unescape_uri(ngx.var.arg_first))
+                ngx.sleep(tonumber(ngx.var.arg_delay) / 1000)
+                local second = ngx.thread.spawn(request, ngx.unescape_uri(ngx.var.arg_second))
+                local _, r1 = ngx.thread.wait(first)
+                local _, r2 = ngx.thread.wait(second)
+                ngx.say(test_globals.cjson.encode({ r1, r2 }))
+            }
+        }
+
+        location /rotation-state {
+            content_by_lua_block {
+                local state = ngx.shared.revocation_test
+                ngx.say(test_globals.cjson.encode({
+                  calls = state:get("rotation_calls") or 0,
+                  concurrent = state:get("rotation_concurrent") or false,
+                  family_revoked = state:get("rotation_family_revoked") or false,
+                  current = "r" .. (state:get("rotation_current") or 0),
+                }))
+            }
+        }
+
         location /revocation-has {
             content_by_lua_block {
                 ngx.say(ngx.shared.revocation_test:get(ngx.var.arg_key) and "yes" or "no")
@@ -666,8 +790,10 @@ http {
 
         location /fail-revocation-reads {
             content_by_lua_block {
-                ngx.shared.revocation_test:set("fail_reads", true)
-                ngx.say("revocation store reads now fail")
+                -- not another location, as the debug log of the request names its neighbours
+                local fails = ngx.var.arg_what == "adds" and "fail_adds" or "fail_reads"
+                ngx.shared.revocation_test:set(fails, true)
+                ngx.say("revocation store ", ngx.var.arg_what or "reads", " now fail")
             }
         }
 
@@ -804,8 +930,16 @@ local function write_template(out, template, custom_config)
       ('"' .. (custom_config["revocation_test"].fail_mode or "closed") .. '"') or DEFAULT_REVOCATION_FAIL_MODE)
     :gsub("REVOCATION_SET_FAILS", custom_config["revocation_test"] and
       (custom_config["revocation_test"].set_fails and "true" or "false") or DEFAULT_REVOCATION_SET_FAILS)
+    :gsub("REVOCATION_EXCHANGE_ONCE", custom_config["revocation_test"] and
+      tostring(custom_config["revocation_test"].exchange_once == true) or DEFAULT_REVOCATION_EXCHANGE_ONCE)
+    :gsub("REVOCATION_STALE_TTL", custom_config["revocation_test"] and
+      tostring(custom_config["revocation_test"].stale_ttl or DEFAULT_REVOCATION_STALE_TTL) or DEFAULT_REVOCATION_STALE_TTL)
     :gsub("REVOCATION_ROLLING_TIMEOUT", custom_config["revocation_test"] and
       tostring(custom_config["revocation_test"].rolling_timeout) or DEFAULT_REVOCATION_ROLLING_TIMEOUT)
+    :gsub("TOKEN_ROTATION", custom_config["token_rotation"] and "true" or DEFAULT_TOKEN_ROTATION)
+    :gsub("REFRESH_SHARED_DICT", custom_config["no_refresh_dict"] and "" or "lua_shared_dict refresh 1m;")
+    :gsub("REFRESH_KEEPS_TOKEN", custom_config["refresh_keeps_token"] and "true" or "false")
+    :gsub("SESSION_SAVE_FAILS", custom_config["session_save_fails"] and "true" or DEFAULT_SESSION_SAVE_FAILS)
     :gsub("SESSION_START_FAILS", custom_config["session_start_fails"] and "true" or DEFAULT_SESSION_START_FAILS)
   out:write(content)
 end
@@ -885,6 +1019,47 @@ end
 -- makes every later read of the revocation test store fail
 function test_support.fail_revocation_reads()
   http.request("http://127.0.0.1/fail-revocation-reads")
+end
+
+-- makes every later save of a session fail; needs `session_save_fails`
+function test_support.fail_session_saves()
+  http.request("http://127.0.0.1/fail-session-saves")
+end
+
+-- requests the path n times at once with the cookie; returns the status of each
+-- response and the cookie it set, if any
+function test_support.parallel(path, cookie, n)
+  local body = {}
+  http.request({
+    url = "http://127.0.0.1/parallel?n=" .. n .. "&path=" .. url.escape(path),
+    headers = { cookie = cookie },
+    sink = require("ltn12").sink.table(body),
+  })
+  return require("cjson").decode(table.concat(body))
+end
+
+-- requests the first path, and the second one after delay milliseconds, with the cookie;
+-- returns the status of each response and the cookie it set, if any
+function test_support.race(first, second, delay, cookie)
+  local body = {}
+  http.request({
+    url = "http://127.0.0.1/race?delay=" .. delay .. "&first=" .. url.escape(first) ..
+          "&second=" .. url.escape(second),
+    headers = { cookie = cookie },
+    sink = require("ltn12").sink.table(body),
+  })
+  return require("cjson").decode(table.concat(body))
+end
+
+-- the state of the token endpoint started with `token_rotation`
+function test_support.rotation_state()
+  local body = http.request("http://127.0.0.1/rotation-state")
+  return require("cjson").decode(body)
+end
+
+-- makes every later add to the revocation test store fail
+function test_support.fail_revocation_adds()
+  http.request("http://127.0.0.1/fail-revocation-reads?what=adds")
 end
 
 -- tries hard to stop the server started by test_support.start_server
