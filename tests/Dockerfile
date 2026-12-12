@@ -1,4 +1,4 @@
-FROM openresty/openresty:1.31.9.1-1-jammy
+FROM openresty/openresty:1.31.9.1-2-jammy
 
 # install dependencies
 RUN ["luarocks", "install", "lua-resty-session", "4.3.0-1"]
