@@ -459,3 +459,122 @@ describe("if the refresh of a request fails while others wait for it", function(
     end
   end)
 end)
+
+describe("if the result of a refresh cannot be published", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    refresh_publish_fails = true,
+    delay_response = { token = 1000 },
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 2")
+  local results = test_support.parallel("/default/t", cookies, 3)
+  local state = test_support.rotation_state()
+  it("the requests that waited do not use the refresh token again", function()
+    assert.error_log_contains("the refresh of another request has an unknown outcome")
+    assert.are.equals(1, state.calls)
+    assert.is_false(state.family_revoked)
+  end)
+  it("the request that refreshed goes on", function()
+    local ok = 0
+    for _, result in ipairs(results) do
+      if result.status == 200 then
+        ok = ok + 1
+      end
+    end
+    assert.are.equals(1, ok)
+  end)
+end)
+
+describe("if a request arrives after the lock of a refresh in progress has expired", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    delay_response = { token = 2500 },
+    oidc_opts = {
+      refresh_lock_exptime = 1,
+    },
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 2")
+  local results = test_support.race("/default/t", "/default/t", 1500, cookies)
+  local state = test_support.rotation_state()
+  it("the late request does not use the refresh token again", function()
+    assert.error_log_contains("the refresh of another request did not finish")
+    assert.are.equals(1, state.calls)
+    assert.is_false(state.family_revoked)
+    assert.are.equals(200, results[1].status)
+    assert.are_not.equals(200, results[2].status)
+  end)
+end)
+
+describe("if the tokens of another refresh were expired when they were issued", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    token_rotation = true,
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  local function request()
+    local _, status = http.request({
+      url = "http://localhost/default/t",
+      redirect = false,
+      headers = { cookie = cookies },
+    })
+    return status
+  end
+  os.execute("sleep 1.5")
+  local first_status = request()
+  -- the cookie is stale now, and the tokens of the first refresh are older than a second
+  os.execute("sleep 1.5")
+  local second_status = request()
+  local state = test_support.rotation_state()
+  it("the second request refreshes with the refresh token of the first", function()
+    assert.are.equals(200, first_status)
+    assert.are.equals(200, second_status)
+    assert.are.equals(2, state.calls)
+    assert.are.equals("r2", state.current)
+    assert.is_false(state.family_revoked)
+  end)
+end)
+
+-- opts.timeout is in milliseconds; the lock outlasts the three timeouts of a call
+for name, case in pairs({
+  ["a number"] = { timeout = 3000, lifetime = 10 },
+  ["a table"] = { timeout = { connect = 1000, send = 2000, read = 3000 }, lifetime = 7 },
+}) do
+  describe("if opts.timeout is " .. name, function()
+    test_support.start_server({
+      token_response_expires_in = 2,
+      token_rotation = true,
+      delay_response = { token = 1500 },
+      oidc_opts = {
+        timeout = case.timeout,
+      },
+      revocation_test = {
+        exchange_once = true,
+      },
+    })
+    teardown(test_support.stop_server)
+    local _, _, cookies = test_support.login()
+    os.execute("sleep 2")
+    local results = test_support.race("/default/t", "/lock-ttl", 500, cookies)
+    it("the lock lasts the three timeouts in seconds", function()
+      local ttl = tonumber(results[2].body)
+      assert.is_truthy(ttl)
+      assert.is_true(ttl > case.lifetime - 2 and ttl <= case.lifetime)
+    end)
+  end)
+end

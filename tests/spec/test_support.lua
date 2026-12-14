@@ -107,6 +107,7 @@ local DEFAULT_REVOCATION_STALE_TTL = "30"
 local DEFAULT_SESSION_START_FAILS = "false"
 local DEFAULT_TOKEN_ROTATION = "false"
 local DEFAULT_SESSION_SAVE_FAILS = "false"
+local DEFAULT_REFRESH_PUBLISH_FAILS = "false"
 
 local DEFAULT_INIT_TEMPLATE = [[
 local test_globals = {}
@@ -131,6 +132,18 @@ if SESSION_SAVE_FAILS then
     end
     return save(self, ...)
   end
+end
+if REFRESH_PUBLISH_FAILS then
+  -- the shared dictionary cannot store the result of a refresh
+  local dict = ngx.shared.refresh
+  ngx.shared.refresh = setmetatable({}, { __index = function(_, name)
+    return function(_, key, ...)
+      if name == "set" and key:find("^openidc%-refresh%-result:") then
+        return nil, "no memory"
+      end
+      return dict[name](dict, key, ...)
+    end
+  end })
 end
 test_globals.oidc = require "resty.openidc"
 test_globals.cjson = require "cjson"
@@ -759,7 +772,7 @@ http {
                     client:set_timeout(20000)
                     local res, err = client:request_uri("http://127.0.0.1" .. path,
                                                         { headers = { Cookie = cookie } })
-                    return res and { status = res.status, cookie = res.headers["Set-Cookie"] } or { err = err }
+                    return res and { status = res.status, cookie = res.headers["Set-Cookie"], body = res.body } or { err = err }
                 end
                 local first = ngx.thread.spawn(request, ngx.unescape_uri(ngx.var.arg_first))
                 ngx.sleep(tonumber(ngx.var.arg_delay) / 1000)
@@ -767,6 +780,19 @@ http {
                 local _, r1 = ngx.thread.wait(first)
                 local _, r2 = ngx.thread.wait(second)
                 ngx.say(test_globals.cjson.encode({ r1, r2 }))
+            }
+        }
+
+        location /lock-ttl {
+            content_by_lua_block {
+                -- the remaining lifetime of the lock of a refresh that is running
+                local dict = ngx.shared.refresh
+                for _, key in ipairs(dict:get_keys()) do
+                    if key:find("^openidc%-refresh%-lock:") then
+                        return ngx.say(dict:ttl(key))
+                    end
+                end
+                ngx.say("none")
             }
         }
 
@@ -939,6 +965,7 @@ local function write_template(out, template, custom_config)
     :gsub("TOKEN_ROTATION", custom_config["token_rotation"] and "true" or DEFAULT_TOKEN_ROTATION)
     :gsub("REFRESH_SHARED_DICT", custom_config["no_refresh_dict"] and "" or "lua_shared_dict refresh 1m;")
     :gsub("REFRESH_KEEPS_TOKEN", custom_config["refresh_keeps_token"] and "true" or "false")
+    :gsub("REFRESH_PUBLISH_FAILS", custom_config["refresh_publish_fails"] and "true" or DEFAULT_REFRESH_PUBLISH_FAILS)
     :gsub("SESSION_SAVE_FAILS", custom_config["session_save_fails"] and "true" or DEFAULT_SESSION_SAVE_FAILS)
     :gsub("SESSION_START_FAILS", custom_config["session_start_fails"] and "true" or DEFAULT_SESSION_START_FAILS)
   out:write(content)
