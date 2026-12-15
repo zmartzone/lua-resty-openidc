@@ -451,12 +451,21 @@ Currently up to five caches are used
   its refresh token for twice as long. The tokens are kept for the `stale_ttl`
   of the session, so that a request with a stale cookie goes on with them and a
   logout with `revoke_tokens_on_logout` revokes them too, also when the refresh
-  is still in progress. The cache is local to an NGINX instance: refreshes are
-  only coordinated when the requests of a session reach the same instance, for
-  example with sticky routing. A warning is logged when the cache is not
-  declared and refreshes are not coordinated. This cache will contain one entry
-  per refreshed token for a few seconds - usually this will be a few kB per
-  token.
+  is still in progress. The cache is local to an NGINX instance, see below. A
+  warning is logged when the cache is not declared and refreshes are not
+  coordinated. This cache will contain one entry per refreshed token for a few
+  seconds - usually this will be a few kB per token.
+
+Refreshes of requests that reach different NGINX instances are not
+coordinated: two requests of a session that refresh at once use the same
+refresh token, and an OP that rotates refresh tokens with reuse detection then
+rejects the second use, or revokes the whole token family, and the user has to
+log in again. To reduce this, allow a short reuse (grace) period for refresh
+tokens at the OP; a few seconds cover requests that arrive together. For
+example Keycloak has `Refresh Token Max Reuse` (a number of reuses, not a
+time) in the token settings of the realm once `Revoke Refresh Token` is on, and Okta, Auth0 and Amazon Cognito have a grace period or leeway for
+refresh token rotation. A request that uses a stale cookie long afterwards is
+not covered.
 
 ## Caching of Introspection and JWT Verification Results
 
