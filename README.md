@@ -225,6 +225,7 @@ h2JHukolz9xf6qN61QMLSd83+kwoBr2drp6xg3eGDLIkQCQLrkY=
 
              --revoke_tokens_on_logout = false
              -- When revoke_tokens_on_logout is set to true a logout notifies the authorization server that previously obtained refresh and access tokens are no longer needed. This requires that revocation_endpoint is discoverable.
+             -- When the session cannot be revoked at logout (e.g. its revocation store is unreachable), the logout fails and the cookie of the browser is kept so that it can be retried, unless the revocation_fail_mode of the session is "open": then the logout goes on, the cookie is cleared, and a copy of it stays valid until it times out.
              -- If there is no revocation endpoint supplied or if there are errors on revocation the user will not be notified and the logout process continues normally.
 
              -- Optional : use outgoing proxy to the OpenID Connect provider endpoints with the proxy_opts table :
