@@ -585,7 +585,8 @@ for name, case in pairs({
   },
   ["refresh_lock_timeout is negative"] = {
     opts = { refresh_lock_timeout = -1 },
-    err = "refresh_lock_timeout must be a non-negative number",
+    -- the hyphen is a pattern character
+    err = "refresh_lock_timeout must be a non%-negative number",
   },
 }) do
   describe("if " .. name, function()
