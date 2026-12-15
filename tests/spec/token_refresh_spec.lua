@@ -550,6 +550,30 @@ describe("if the tokens of another refresh were expired when they were issued", 
   end)
 end)
 
+describe("if requests refresh the tokens at once that were expired when they were issued", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    token_rotation = true,
+    delay_response = { token = 500 },
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 1.5")
+  local results = test_support.parallel("/default/t", cookies, 3)
+  local state = test_support.rotation_state()
+  it("each request refreshes with the refresh token of the one before", function()
+    for _, result in ipairs(results) do
+      assert.are.equals(200, result.status)
+    end
+    assert.are.equals(3, state.calls)
+    assert.is_false(state.concurrent)
+    assert.is_false(state.family_revoked)
+  end)
+end)
+
 -- opts.timeout is in milliseconds; the lock outlasts the three timeouts of a call
 for name, case in pairs({
   ["a number"] = { timeout = 3000, lifetime = 10 },

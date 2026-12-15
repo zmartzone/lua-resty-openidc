@@ -1963,9 +1963,10 @@ end
 
 -- The tokens that another request has refreshed from refresh_token, the time of it and
 -- whether they have expired. A rotated refresh token is spent, so its tokens are returned
--- even when they have expired, to go on with the refresh token that they hold; tokens that
--- were expired when they were issued are only usable for a second, by the requests that
--- come at once. Without rotation tokens that have expired are refreshed again.
+-- even when they have expired, to go on with the refresh token that they hold. Tokens that
+-- were expired when they were issued, because of the leeway, are shared for a second by the
+-- requests that come at once, as long as the OP still accepts them. Without rotation tokens
+-- that have expired are refreshed again.
 local function get_refresh_result(dict, result_key, opts, refresh_token)
   local value = dict:get(result_key)
   local published = value and cjson_s.decode(value)
@@ -1975,7 +1976,11 @@ local function get_refresh_result(dict, result_key, opts, refresh_token)
   end
   local rotated = json.refresh_token and json.refresh_token ~= refresh_token
   local lifetime = openidc_access_token_expires_in(opts, json.expires_in)
-  local expired = published.at + math.max(lifetime, rotated and 1 or 0) <= ngx.now()
+  local shared = 0
+  if rotated then
+    shared = math.min(1, (json.expires_in or opts.access_token_expires_in or 3600) - 1)
+  end
+  local expired = published.at + math.max(lifetime, shared) <= ngx.now()
   if rotated then
     return json, published.at, expired
   elseif not expired then
@@ -2053,7 +2058,8 @@ local function refresh_tokens(opts, session, body)
     return call()
   end
 
-  -- the tokens of a refresh that expired already are refreshed with the latest refresh token
+  -- the tokens of a refresh that expired already are refreshed with the latest refresh token,
+  -- for at most three refreshes of the chain
   for _ = 1, 3 do
     local keys = refresh_keys(body.refresh_token)
     local owner = openidc_random_jti()
