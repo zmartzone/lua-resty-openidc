@@ -1952,6 +1952,19 @@ local function refresh_lock_exptime(opts)
   return opts.refresh_lock_exptime or (milliseconds / 1000 * (opts.use_dpop and 2 or 1) + 1)
 end
 
+-- an error for refresh lock options that cannot be used: a lock that never expires would
+-- block its refresh token for good
+local function check_refresh_lock_opts(opts)
+  local timeout = opts.refresh_lock_timeout
+  if timeout ~= nil and (type(timeout) ~= "number" or timeout < 0) then
+    return "refresh_lock_timeout must be a non-negative number"
+  end
+  local exptime = opts.refresh_lock_exptime
+  if exptime ~= nil and (type(exptime) ~= "number" or exptime <= 0) then
+    return "refresh_lock_exptime must be a positive number"
+  end
+end
+
 -- returns whether the tokens could be published
 local function publish_refresh_result(dict, result_key, json, ttl)
   local ok, err = dict:set(result_key, cjson_s.encode({ json = json, at = ngx.now() }), ttl)
@@ -2058,6 +2071,11 @@ local function refresh_tokens(opts, session, body)
     return call()
   end
 
+  local opts_err = check_refresh_lock_opts(opts)
+  if opts_err then
+    return nil, opts_err
+  end
+
   -- the tokens of a refresh that expired already are refreshed with the latest refresh token,
   -- for at most three refreshes of the chain
   for _ = 1, 3 do
@@ -2123,6 +2141,11 @@ end
 -- that is running, so that the tokens of the refresh are published, or revoked by the refresh.
 local function refreshed_tokens(opts, refresh_token)
   local dict = ngx.shared.refresh
+  local opts_err = dict and check_refresh_lock_opts(opts)
+  if opts_err then
+    log(WARN, "the tokens of other refreshes are not revoked: " .. opts_err)
+    return {}
+  end
   local chain, seen = {}, {}
   while dict and refresh_token and not seen[refresh_token] do
     seen[refresh_token] = true
@@ -2181,7 +2204,20 @@ local function openidc_logout(opts, session)
     end
   end
 
+  -- the session clears its cookie also when it cannot be revoked
+  local fail_mode = session.revocation_fail_mode
+  local cookies = ngx.header["Set-Cookie"]
   local destroy_err = openidc_destroy_session(session)
+  if destroy_err then
+    if fail_mode == "open" then
+      -- go on with the logout, a copy of the cookie stays valid until it times out
+      log(WARN, "session was not revoked, going on with the logout: " .. destroy_err)
+      destroy_err = nil
+    else
+      -- keep the cookie of the browser, so that the logout can be retried
+      ngx.header["Set-Cookie"] = cookies
+    end
+  end
 
   if opts.revoke_tokens_on_logout then
     log(DEBUG, "revoke_tokens_on_logout is enabled. " ..

@@ -104,7 +104,7 @@ describe("when revocation_fail_mode is closed and the revocation store is unreac
   local _, _, cookie = test_support.login()
 
   local response_body = {}
-  local _, status = http.request({
+  local _, status, headers = http.request({
     url = "http://127.0.0.1/default/logout",
     headers = { cookie = cookie },
     redirect = false,
@@ -115,6 +115,10 @@ describe("when revocation_fail_mode is closed and the revocation store is unreac
   it("propagates destroy failure", function()
     assert.are.equals(401, status)
     assert.truthy(string.find(body, "unable to mark session revoked", 1, true))
+  end)
+
+  it("keeps the cookie of the browser, so that the logout can be retried", function()
+    assert.is_nil(headers["set-cookie"])
   end)
 
   it("leaves the session valid for replay", function()
@@ -139,17 +143,20 @@ describe("when revocation_fail_mode is open and the revocation store is unreacha
   local _, _, cookie = test_support.login()
 
   local response_body = {}
-  local _, status = http.request({
+  local _, status, headers = http.request({
     url = "http://127.0.0.1/default/logout",
     headers = { cookie = cookie },
     redirect = false,
     sink = ltn12.sink.table(response_body),
   })
 
-  -- lua-resty-session 4.5.0 returns a failed revocation write in either fail mode
-  it("propagates destroy failure", function()
-    assert.are.equals(401, status)
-    assert.truthy(string.find(table.concat(response_body), "unable to mark session revoked", 1, true))
+  it("goes on with the logout", function()
+    assert.are.equals(200, status)
+    assert.error_log_contains("session was not revoked, going on with the logout")
+  end)
+
+  it("clears the cookie of the browser", function()
+    assert.truthy(string.find(headers["set-cookie"] or "", "Max-Age=0", 1, true))
   end)
 end)
 

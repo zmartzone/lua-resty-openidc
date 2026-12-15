@@ -574,6 +574,46 @@ describe("if requests refresh the tokens at once that were expired when they wer
   end)
 end)
 
+for name, case in pairs({
+  ["refresh_lock_exptime is zero"] = {
+    opts = { refresh_lock_exptime = 0 },
+    err = "refresh_lock_exptime must be a positive number",
+  },
+  ["refresh_lock_exptime is not a number"] = {
+    opts = { refresh_lock_exptime = "30" },
+    err = "refresh_lock_exptime must be a positive number",
+  },
+  ["refresh_lock_timeout is negative"] = {
+    opts = { refresh_lock_timeout = -1 },
+    err = "refresh_lock_timeout must be a non-negative number",
+  },
+}) do
+  describe("if " .. name, function()
+    test_support.start_server({
+      token_response_expires_in = 2,
+      token_rotation = true,
+      oidc_opts = case.opts,
+      revocation_test = {
+        exchange_once = true,
+      },
+    })
+    teardown(test_support.stop_server)
+    local _, _, cookies = test_support.login()
+    os.execute("sleep 2")
+    local _, status = http.request({
+      url = "http://localhost/default/t",
+      redirect = false,
+      headers = { cookie = cookies },
+    })
+    local state = test_support.rotation_state()
+    it("the refresh fails without using the refresh token", function()
+      assert.are_not.equals(200, status)
+      assert.error_log_contains(case.err)
+      assert.are.equals(0, state.calls)
+    end)
+  end)
+end
+
 -- opts.timeout is in milliseconds; the lock outlasts the three timeouts of a call
 for name, case in pairs({
   ["a number"] = { timeout = 3000, lifetime = 10 },
