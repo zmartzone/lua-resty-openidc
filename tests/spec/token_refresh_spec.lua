@@ -517,6 +517,34 @@ describe("if a request arrives after the lock of a refresh in progress has expir
   end)
 end)
 
+describe("if more requests than the chain allows refresh the tokens at once that were expired when they were issued", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    token_rotation = true,
+    delay_response = { token = 500 },
+    revocation_test = {
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 1.5")
+  local results = test_support.parallel("/default/t", cookies, 5)
+  local state = test_support.rotation_state()
+  it("three of them refresh, the others fail, and no refresh token is used twice", function()
+    local ok = 0
+    for _, result in ipairs(results) do
+      if result.status == 200 then
+        ok = ok + 1
+      end
+    end
+    assert.are.equals(3, ok)
+    assert.are.equals(3, state.calls)
+    assert.is_false(state.concurrent)
+    assert.is_false(state.family_revoked)
+  end)
+end)
+
 describe("if the tokens of another refresh were expired when they were issued", function()
   test_support.start_server({
     token_response_expires_in = 0,
