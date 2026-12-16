@@ -194,6 +194,14 @@ h2JHukolz9xf6qN61QMLSd83+kwoBr2drp6xg3eGDLIkQCQLrkY=
              --access_token_expires_leeway = 0
              --  Expiration leeway for access_token renewal. If this is set, renewal will happen access_token_expires_leeway seconds before the token expiration. This avoids errors in case the access_token just expires when arriving to the OAuth Resource Server.
 
+             --refresh_lock_timeout = <the lock lifetime>
+             -- Maximum time in seconds that a request waits for a refresh of the same refresh token
+             -- that is in progress, see the cache `refresh`. On timeout, the refresh fails.
+
+             --refresh_lock_exptime = <the longest a call of the token endpoint can take>
+             -- Lifetime in seconds of the lock of a refresh. It must not be shorter than a call of the
+             -- token endpoint, which can take the connect, send and read timeouts of opts.timeout.
+
              --force_reauthorize = false
              -- When force_reauthorize is set to true the authorization flow will be executed even if a token has been cached already
              --session_contents = {id_token=true}

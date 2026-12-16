@@ -2051,6 +2051,55 @@ local function acquire_refresh_lock(dict, opts, refresh_token, keys, owner)
   end
 end
 
+-- The most refreshes of the chain that a request makes: the tokens of a refresh that were
+-- expired when they were issued lead to the next refresh token, which is rotated again.
+-- Only a safety bound, as the tokens are shared while the OP accepts them.
+local refresh_chain_max = 3
+
+-- Refreshes the tokens as the owner of the lock: calls the token endpoint, publishes the
+-- tokens or what is known of the refresh, and releases the lock. Returns the tokens, or nil
+-- and an error.
+local function refresh_as_owner(dict, opts, session, keys, owner, call)
+  local json, err, status
+  local outcome
+  if dict:get(keys.logout) then
+    err = "the session is logged out"
+  else
+    json, err, status = call()
+    if err then
+      err = tostring(err):sub(1, 300)
+      -- an error response of the OP did not use the refresh token, anything else may have
+      if status and status >= 400 and status < 500 then
+        outcome = "failed: " .. err
+      else
+        outcome = "has an unknown outcome: " .. err
+      end
+    -- publish before the release, so that a waiting request finds the tokens
+    elseif not publish_refresh_result(dict, keys.result, json, session.stale_ttl) then
+      outcome = "has an unknown outcome: the refreshed tokens could not be published"
+    end
+  end
+  if outcome then
+    -- what the requests that come later need to know, until the session cookie is stale
+    local ttl = status and status >= 400 and status < 500 and 10 or session.stale_ttl
+    if not dict:set(keys.state, outcome, ttl) then
+      log(WARN, "failed to record the outcome of the refresh")
+    end
+  else
+    dict:delete(keys.state)
+  end
+  if dict:get(keys.lock) == owner then
+    dict:delete(keys.lock)
+  end
+  if not err and dict:get(keys.logout) then
+    -- a logout started while the token endpoint was called
+    openidc_revoke_token(opts, "refresh_token", json.refresh_token)
+    openidc_revoke_token(opts, "access_token", json.access_token)
+    err = "the session is logged out"
+  end
+  return not err and json or nil, err
+end
+
 local refresh_uncoordinated_logged
 
 -- Calls the token endpoint to refresh the tokens, or returns the tokens that another request
@@ -2078,9 +2127,8 @@ local function refresh_tokens(opts, session, body)
     return nil, opts_err
   end
 
-  -- the tokens of a refresh that expired already are refreshed with the latest refresh token,
-  -- for at most three refreshes of the chain
-  for _ = 1, 3 do
+  -- the tokens of a refresh that expired already are refreshed with the latest refresh token
+  for _ = 1, refresh_chain_max do
     local keys = refresh_keys(body.refresh_token)
     local owner = openidc_random_jti()
     local state, json, at, expired = acquire_refresh_lock(dict, opts, body.refresh_token, keys, owner)
@@ -2088,56 +2136,19 @@ local function refresh_tokens(opts, session, body)
       return nil, "unable to coordinate the refresh: " .. json
     end
 
-    if state == "completed" then
-      -- a logout that started after the refresh revokes these tokens
-      if dict:get(keys.logout) then
-        return nil, "the session is logged out"
-      end
-      log(DEBUG, "using the tokens that another request has already refreshed")
-      if not expired then
-        return json, nil, at
-      end
-      body.refresh_token = json.refresh_token
-    else
-      local err, status
-      local outcome
-      if dict:get(keys.logout) then
-        err = "the session is logged out"
-      else
-        json, err, status = call()
-        if err then
-          err = tostring(err):sub(1, 300)
-          -- an error response of the OP did not use the refresh token, anything else may have
-          if status and status >= 400 and status < 500 then
-            outcome = "failed: " .. err
-          else
-            outcome = "has an unknown outcome: " .. err
-          end
-        -- publish before the release, so that a waiting request finds the tokens
-        elseif not publish_refresh_result(dict, keys.result, json, session.stale_ttl) then
-          outcome = "has an unknown outcome: the refreshed tokens could not be published"
-        end
-      end
-      if outcome then
-        -- what the requests that come later need to know, until the session cookie is stale
-        local ttl = status and status >= 400 and status < 500 and 10 or session.stale_ttl
-        if not dict:set(keys.state, outcome, ttl) then
-          log(WARN, "failed to record the outcome of the refresh")
-        end
-      else
-        dict:delete(keys.state)
-      end
-      if dict:get(keys.lock) == owner then
-        dict:delete(keys.lock)
-      end
-      if not err and dict:get(keys.logout) then
-        -- a logout started while the token endpoint was called
-        openidc_revoke_token(opts, "refresh_token", json.refresh_token)
-        openidc_revoke_token(opts, "access_token", json.access_token)
-        err = "the session is logged out"
-      end
-      return not err and json or nil, err
+    if state == "locked" then
+      return refresh_as_owner(dict, opts, session, keys, owner, call)
     end
+
+    -- a logout that started after the refresh revokes these tokens
+    if dict:get(keys.logout) then
+      return nil, "the session is logged out"
+    end
+    log(DEBUG, "using the tokens that another request has already refreshed")
+    if not expired then
+      return json, nil, at
+    end
+    body.refresh_token = json.refresh_token
   end
   return nil, "the access token has expired again after it was refreshed"
 end
