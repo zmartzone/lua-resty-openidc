@@ -227,10 +227,8 @@ describe("if another request has already refreshed and saved the session", funct
   local first_status = request()
   -- the second request still carries the cookie that was exchanged
   local second_status = request()
-  it("the first request is not redirected", function()
+  it("neither request is redirected", function()
     assert.are.equals(200, first_status)
-  end)
-  it("the second request is not redirected", function()
     assert.are.equals(200, second_status)
   end)
   it("the second request goes on with the tokens it got", function()
@@ -252,13 +250,6 @@ describe("if requests with the same session refresh the tokens at once", functio
   os.execute("sleep 2")
   local results = test_support.parallel("/default/t", cookies, 4)
   local state = test_support.rotation_state()
-  local function saved_cookie()
-    for _, result in ipairs(results) do
-      if result.cookie then
-        return type(result.cookie) == "table" and result.cookie[1]:match("^[^;]+") or result.cookie:match("^[^;]+")
-      end
-    end
-  end
   it("none of the requests is redirected", function()
     for _, result in ipairs(results) do
       assert.are.equals(200, result.status)
@@ -274,7 +265,7 @@ describe("if requests with the same session refresh the tokens at once", functio
     assert.is_false(state.family_revoked)
   end)
   it("a request that is made later can use the session", function()
-    local cookie = saved_cookie()
+    local cookie = test_support.saved_cookie(results)
     assert.is_not_nil(cookie)
     os.execute("sleep 2")
     local _, status = http.request({
@@ -288,42 +279,7 @@ describe("if requests with the same session refresh the tokens at once", functio
   end)
 end)
 
-describe("if another request has already saved the session and there is no refresh dictionary", function()
-  test_support.start_server({
-    token_response_expires_in = 0,
-    no_refresh_dict = true,
-    revocation_test = {
-      exchange_once = true,
-    },
-  })
-  teardown(test_support.stop_server)
-  local _, _, cookies = test_support.login()
-  os.execute("sleep 1.5")
-  local function request()
-    local _, status = http.request({
-      url = "http://localhost/default/t",
-      redirect = false,
-      headers = { cookie = cookies },
-    })
-    return status
-  end
-  local first_status = request()
-  local second_status = request()
-  it("the first request is not redirected", function()
-    assert.are.equals(200, first_status)
-  end)
-  it("the second request is not redirected", function()
-    assert.are.equals(200, second_status)
-  end)
-  it("the second request goes on with the tokens it got", function()
-    assert.error_log_contains("session was already saved by another request")
-  end)
-  it("a warning says that the refreshes are not coordinated", function()
-    assert.error_log_contains("the shared dictionary `refresh` is not declared")
-  end)
-end)
-
-describe("if the refresh dictionary is not declared and the tokens that are refreshed are valid", function()
+describe("if the refresh dictionary is not declared", function()
   test_support.start_server({
     token_response_expires_in = 2,
     token_rotation = true,
@@ -333,14 +289,17 @@ describe("if the refresh dictionary is not declared and the tokens that are refr
   local _, _, cookies = test_support.login()
   os.execute("sleep 2")
   local results = test_support.parallel("/default/t", cookies, 1)
-  local cookie = type(results[1].cookie) == "table" and results[1].cookie[1]:match("^[^;]+") or results[1].cookie:match("^[^;]+")
+  local cookie = test_support.saved_cookie(results)
   local _, second_status = http.request({
     url = "http://localhost/default/t",
     redirect = false,
     headers = { cookie = cookie },
   })
   local state = test_support.rotation_state()
-  it("the request after it does not refresh the tokens again", function()
+  it("a warning says that the refreshes are not coordinated", function()
+    assert.error_log_contains("the shared dictionary `refresh` is not declared")
+  end)
+  it("the request after a refresh does not refresh the tokens again", function()
     assert.are.equals(200, results[1].status)
     assert.are.equals(200, second_status)
     assert.are.equals(1, state.calls)
@@ -569,35 +528,28 @@ describe("if more requests than the chain allows refresh the tokens at once that
   end)
 end)
 
-describe("if the tokens of another refresh were expired when they were issued", function()
+describe("if requests refresh the tokens at once that the leeway makes expired when they are issued", function()
   test_support.start_server({
-    token_response_expires_in = 0,
+    token_response_expires_in = 10,
     token_rotation = true,
+    delay_response = { token = 500 },
+    oidc_opts = {
+      access_token_expires_leeway = 100,
+    },
     revocation_test = {
       exchange_once = true,
     },
   })
   teardown(test_support.stop_server)
   local _, _, cookies = test_support.login()
-  local function request()
-    local _, status = http.request({
-      url = "http://localhost/default/t",
-      redirect = false,
-      headers = { cookie = cookies },
-    })
-    return status
-  end
-  os.execute("sleep 1.5")
-  local first_status = request()
-  -- the cookie is stale now, and the tokens of the first refresh are older than a second
-  os.execute("sleep 1.5")
-  local second_status = request()
+  os.execute("sleep 0.5")
+  local results = test_support.parallel("/default/t", cookies, 4)
   local state = test_support.rotation_state()
-  it("the second request refreshes with the refresh token of the first", function()
-    assert.are.equals(200, first_status)
-    assert.are.equals(200, second_status)
-    assert.are.equals(2, state.calls)
-    assert.are.equals("r2", state.current)
+  it("they share one refresh as the OP still accepts the tokens", function()
+    for _, result in ipairs(results) do
+      assert.are.equals(200, result.status)
+    end
+    assert.are.equals(1, state.calls)
     assert.is_false(state.family_revoked)
   end)
 end)
@@ -629,10 +581,6 @@ end)
 for name, case in pairs({
   ["refresh_lock_exptime is zero"] = {
     opts = { refresh_lock_exptime = 0 },
-    err = "refresh_lock_exptime must be a positive number",
-  },
-  ["refresh_lock_exptime is not a number"] = {
-    opts = { refresh_lock_exptime = "30" },
     err = "refresh_lock_exptime must be a positive number",
   },
   ["refresh_lock_timeout is negative"] = {

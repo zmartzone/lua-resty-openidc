@@ -1015,6 +1015,17 @@ end
 -- - unauth_action value to pass as unauth_action parameter to authenticate
 -- - break_id_token_signature whether to create an id token with an invalid signature
 -- - none_alg_id_token_signature whether to use the "none" alg when signing the id token
+-- - token_rotation makes the token endpoint rotate the refresh token and detect its reuse; see
+--   test_support.rotation_state
+-- - no_refresh_dict does not declare the shared dictionary `refresh`
+-- - refresh_keeps_token whether a refresh keeps the refresh token of the session
+-- - refresh_publish_fails makes the shared dictionary `refresh` fail to store the tokens of a
+--   refresh
+-- - session_save_fails makes the saves of the sessions fail once test_support.fail_session_saves
+--   has been called
+-- - session_start_fails makes the start of the session fail
+-- - revocation_test is a table that gives the sessions a stub revocation storage, with the keys
+--   fail_mode, exchange_once, stale_ttl, rolling_timeout and set_fails
 function test_support.start_server(custom_config)
   assert(os.execute("rm -rf /tmp/server"), "failed to remove old server dir")
   os.remove("/tmp/token-dpop-nonce-challenged")
@@ -1055,6 +1066,16 @@ end
 
 -- requests the path n times at once with the cookie; returns the status of each
 -- response and the cookie it set, if any
+-- the name and value of the cookie that one of the results of parallel or race has set
+function test_support.saved_cookie(results)
+  for _, result in ipairs(results) do
+    if result.cookie then
+      local cookie = type(result.cookie) == "table" and result.cookie[1] or result.cookie
+      return cookie:match("^[^;]+")
+    end
+  end
+end
+
 function test_support.cjson_decode(text)
   return require("cjson").decode(text)
 end
