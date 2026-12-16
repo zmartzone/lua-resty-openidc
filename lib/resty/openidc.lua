@@ -2068,7 +2068,9 @@ local function refresh_tokens(opts, session, body)
       log(WARN, "the shared dictionary `refresh` is not declared: refreshes of a session " ..
           "are not coordinated, and a rotated refresh token can be used twice")
     end
-    return call()
+    -- not the HTTP status that call() returns as the third value, which is a time here
+    local json, err = call()
+    return json, err
   end
 
   local opts_err = check_refresh_lock_opts(opts)
@@ -2087,6 +2089,10 @@ local function refresh_tokens(opts, session, body)
     end
 
     if state == "completed" then
+      -- a logout that started after the refresh revokes these tokens
+      if dict:get(keys.logout) then
+        return nil, "the session is logged out"
+      end
       log(DEBUG, "using the tokens that another request has already refreshed")
       if not expired then
         return json, nil, at
@@ -2204,20 +2210,7 @@ local function openidc_logout(opts, session)
     end
   end
 
-  -- the session clears its cookie also when it cannot be revoked
-  local fail_mode = session.revocation_fail_mode
-  local cookies = ngx.header["Set-Cookie"]
   local destroy_err = openidc_destroy_session(session)
-  if destroy_err then
-    if fail_mode == "open" then
-      -- go on with the logout, a copy of the cookie stays valid until it times out
-      log(WARN, "session was not revoked, going on with the logout: " .. destroy_err)
-      destroy_err = nil
-    else
-      -- keep the cookie of the browser, so that the logout can be retried
-      ngx.header["Set-Cookie"] = cookies
-    end
-  end
 
   if opts.revoke_tokens_on_logout then
     log(DEBUG, "revoke_tokens_on_logout is enabled. " ..

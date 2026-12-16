@@ -323,6 +323,30 @@ describe("if another request has already saved the session and there is no refre
   end)
 end)
 
+describe("if the refresh dictionary is not declared and the tokens that are refreshed are valid", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    no_refresh_dict = true,
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookies = test_support.login()
+  os.execute("sleep 2")
+  local results = test_support.parallel("/default/t", cookies, 1)
+  local cookie = type(results[1].cookie) == "table" and results[1].cookie[1]:match("^[^;]+") or results[1].cookie:match("^[^;]+")
+  local _, second_status = http.request({
+    url = "http://localhost/default/t",
+    redirect = false,
+    headers = { cookie = cookie },
+  })
+  local state = test_support.rotation_state()
+  it("the request after it does not refresh the tokens again", function()
+    assert.are.equals(200, results[1].status)
+    assert.are.equals(200, second_status)
+    assert.are.equals(1, state.calls)
+  end)
+end)
+
 describe("if the tokens of another refresh have expired and the refresh token is not rotated", function()
   test_support.start_server({
     token_response_expires_in = 0,

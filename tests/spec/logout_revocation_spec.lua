@@ -104,7 +104,7 @@ describe("when revocation_fail_mode is closed and the revocation store is unreac
   local _, _, cookie = test_support.login()
 
   local response_body = {}
-  local _, status, headers = http.request({
+  local _, status = http.request({
     url = "http://127.0.0.1/default/logout",
     headers = { cookie = cookie },
     redirect = false,
@@ -115,10 +115,6 @@ describe("when revocation_fail_mode is closed and the revocation store is unreac
   it("propagates destroy failure", function()
     assert.are.equals(401, status)
     assert.truthy(string.find(body, "unable to mark session revoked", 1, true))
-  end)
-
-  it("keeps the cookie of the browser, so that the logout can be retried", function()
-    assert.is_nil(headers["set-cookie"])
   end)
 
   it("leaves the session valid for replay", function()
@@ -143,20 +139,17 @@ describe("when revocation_fail_mode is open and the revocation store is unreacha
   local _, _, cookie = test_support.login()
 
   local response_body = {}
-  local _, status, headers = http.request({
+  local _, status = http.request({
     url = "http://127.0.0.1/default/logout",
     headers = { cookie = cookie },
     redirect = false,
     sink = ltn12.sink.table(response_body),
   })
 
-  it("goes on with the logout", function()
-    assert.are.equals(200, status)
-    assert.error_log_contains("session was not revoked, going on with the logout")
-  end)
-
-  it("clears the cookie of the browser", function()
-    assert.truthy(string.find(headers["set-cookie"] or "", "Max-Age=0", 1, true))
+  -- lua-resty-session 4.5.0 returns a failed revocation write in either fail mode
+  it("propagates destroy failure", function()
+    assert.are.equals(401, status)
+    assert.truthy(string.find(table.concat(response_body), "unable to mark session revoked", 1, true))
   end)
 end)
 
@@ -458,6 +451,49 @@ describe("when a logout starts while a refresh of the tokens is in progress", fu
   it("revokes the tokens of the refresh", function()
     assert.error_log_contains("[ &]token=r1[&,]")
     assert.error_log_contains("[ &]token=a1[&,]")
+  end)
+
+  it("does not use a refresh token twice", function()
+    assert.are.equals(1, test_support.rotation_state().calls)
+    assert.is_false(test_support.rotation_state().family_revoked)
+  end)
+end)
+
+describe("when a logout starts while requests wait for a refresh of the tokens", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    delay_response = { token = 2000 },
+    oidc_opts = {
+      revoke_tokens_on_logout = true,
+      discovery = {
+        revocation_endpoint = "http://127.0.0.1/revocation",
+      },
+    },
+    revocation_test = {
+      fail_mode = "closed",
+      exchange_once = true,
+    },
+  })
+  teardown(test_support.stop_server)
+
+  local _, _, cookie = test_support.login()
+  os.execute("sleep 2")
+
+  -- two requests refresh at once, and the logout comes while the token endpoint answers
+  local results = test_support.race("/parallel?n=2&path=%2Fdefault%2Ft", "/default/logout", 500, cookie)
+  local refreshes = test_support.cjson_decode(results[1].body)
+
+  it("none of the requests goes on with the tokens", function()
+    for _, refresh in ipairs(refreshes) do
+      assert.are_not.equals(200, refresh.status)
+    end
+    -- the request that waited does not take the tokens that the other one has published
+    assert.is_not.error_log_contains("using the tokens that another request has already refreshed")
+  end)
+
+  it("logout completes", function()
+    assert.are.equals(200, results[2].status)
   end)
 
   it("does not use a refresh token twice", function()

@@ -6,9 +6,7 @@
   finish or has an unknown outcome, instead of using the refresh token again
 - on logout, revoke the sessions and the tokens that other requests have saved
   from the cookie, also those of a refresh in progress; return the failure of
-  saving a session, and of destroying one, which keeps the cookie of the
-  browser so that the logout can be retried, unless `revocation_fail_mode` of
-  the session is `open`
+  saving or destroying a session
 - require lua-resty-session 4.5.0-1; see #582; thanks @Hockenba
 
 11/29/2026

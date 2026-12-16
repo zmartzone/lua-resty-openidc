@@ -1055,6 +1055,10 @@ end
 
 -- requests the path n times at once with the cookie; returns the status of each
 -- response and the cookie it set, if any
+function test_support.cjson_decode(text)
+  return require("cjson").decode(text)
+end
+
 function test_support.parallel(path, cookie, n)
   local body = {}
   http.request({
