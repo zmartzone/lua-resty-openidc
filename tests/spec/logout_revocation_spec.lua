@@ -92,7 +92,7 @@ describe("when revocation_fail_mode is open and the revocation store read fails"
   end)
 end)
 
--- lua-resty-session 4.5.0 returns a failed revocation write in either fail mode
+-- lua-resty-session 4.5.1 returns a failed revocation write in either fail mode
 for _, fail_mode in ipairs({ "closed", "open" }) do
   describe("when revocation_fail_mode is " .. fail_mode .. " and the revocation store is unreachable during logout", function()
     test_support.start_server({

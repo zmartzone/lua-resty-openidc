@@ -7,7 +7,7 @@
 - on logout, revoke the sessions and the tokens that other requests have saved
   from the cookie, also those of a refresh in progress; return the failure of
   saving or destroying a session
-- require lua-resty-session 4.5.0-1; see #582; thanks @Hockenba
+- require lua-resty-session 4.5.1-1; see #582; thanks @Hockenba
 
 11/29/2026
 - require lua-resty-jwt 0.4.0 or later
