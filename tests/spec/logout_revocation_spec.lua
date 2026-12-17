@@ -528,3 +528,46 @@ describe("when a logout does not wait for a refresh that is in progress", functi
     assert.error_log_contains("[ &]token=a1[&,]")
   end)
 end)
+
+for name, config in pairs({
+  ["a delayed session save"] = { delay_response = { regenerated = 2300 } },
+  ["a failed refresh publication"] = { refresh_publish_fails = true },
+  ["both cache writes failing"] = { refresh_publish_fails = true, revoke_cache_fails = true },
+}) do
+  describe("logout with a stale cookie after " .. name, function()
+    config.token_rotation = true
+    config.token_response_expires_in = 0
+    config.oidc_opts = {
+      revoke_tokens_on_logout = true,
+      discovery = { revocation_endpoint = "http://127.0.0.1/revocation" },
+    }
+    config.revocation_test = { exchange_once = true, stale_ttl = 2 }
+    test_support.start_server(config)
+    teardown(test_support.stop_server)
+    local _, _, cookie = test_support.login()
+    local function request(path)
+      local _, status = http.request({
+        url = "http://127.0.0.1/default/" .. path,
+        headers = { cookie = cookie },
+        redirect = false,
+      })
+      return status
+    end
+    it("protects the token family and reports missing revocation data", function()
+      assert.are.equals(200, request("t"))
+      assert.are.equals(401, request("t"))
+      assert.are.equals(200, request("logout"))
+      local state = test_support.rotation_state()
+      assert.are.equals(1, state.calls)
+      assert.is_false(state.family_revoked)
+      assert.error_log_contains("[ &]token=r0[&,]")
+      assert.error_log_contains("[ &]token=a0[&,]")
+      if config.revoke_cache_fails then
+        assert.error_log_contains("logout could not determine which successor tokens to revoke")
+      else
+        assert.error_log_contains("[ &]token=r1[&,]")
+        assert.error_log_contains("[ &]token=a1[&,]")
+      end
+    end)
+  end)
+end

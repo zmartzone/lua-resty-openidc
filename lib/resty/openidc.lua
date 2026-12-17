@@ -1936,6 +1936,7 @@ local function refresh_keys(opts, refresh_token)
     lock = "openidc-refresh-lock:" .. digest,
     result = "openidc-refresh-result:" .. digest,
     logout = "openidc-refresh-logout:" .. digest,
+    revoke = "openidc-refresh-revoke:" .. digest,
     state = "openidc-refresh-state:" .. digest,
   }
 end
@@ -2075,6 +2076,12 @@ local refresh_chain_max = 3
 local function refresh_as_owner(dict, opts, session, keys, owner, call)
   local json, err, status
   local outcome
+  -- Keep the mapping through validation and on_regenerated. The stale window
+  -- starts when a request successfully saves the session, not at publication.
+  local ttl = math.max(session.stale_ttl or 1, 1)
+  if session.exchange_once then
+    ttl = math.max(ttl, refresh_lock_exptime(opts))
+  end
   local logged_out = dict:get(keys.logout)
   if not logged_out then
     json, err, status = call()
@@ -2087,14 +2094,26 @@ local function refresh_as_owner(dict, opts, session, keys, owner, call)
         outcome = "has an unknown outcome: " .. err
       end
     -- publish before the release, so that a waiting request finds the tokens
-    elseif not publish_refresh_result(dict, keys.result, json, session.stale_ttl) then
+    elseif not publish_refresh_result(dict, keys.result, json, ttl) then
       outcome = "has an unknown outcome: the refreshed tokens could not be published"
+      -- Keep only what logout needs if the full response does not fit.
+      -- Never make this partial response available to refresh callers.
+      if opts.revoke_tokens_on_logout then
+        local tokens = { access_token = json.access_token, refresh_token = json.refresh_token }
+        local ok, store_err = dict:safe_set(keys.revoke, cjson.encode(tokens), ttl)
+        if not ok then
+          log(WARN, "unable to retain tokens for logout: ", store_err)
+        end
+      end
     end
   end
   if outcome then
     -- what the requests that come later need to know, until the session cookie is stale
-    local ttl = status and status >= 400 and status < 500 and 10 or session.stale_ttl
-    if not dict:set(keys.state, outcome, ttl) then
+    local state_ttl = status and status >= 400 and status < 500 and 10 or math.max(session.stale_ttl or 1, 1)
+    if not err then
+      state_ttl = ttl
+    end
+    if not dict:set(keys.state, outcome, state_ttl) then
       log(WARN, "failed to record the outcome of the refresh")
     end
   else
@@ -2127,6 +2146,9 @@ local function refresh_tokens(opts, session, body)
 
   local dict = ngx.shared.refresh
   if not dict then
+    if session.state == "stale" then
+      return refresh_error_without_redirect(stale_refresh_error)
+    end
     if not refresh_uncoordinated_logged then
       refresh_uncoordinated_logged = true
       log(WARN, "the shared dictionary `refresh` is not declared: refreshes of a session " ..
@@ -2148,7 +2170,7 @@ local function refresh_tokens(opts, session, body)
     local owner = openidc_random_jti()
     -- With exchange_once only the new cookie can persist another rotation.
     -- Even a request opened before the exchange may already have lost the save race.
-    local read_only = hop > 1 and session.exchange_once
+    local read_only = session.state == "stale" or (hop > 1 and session.exchange_once)
     local state, json, at, expired = acquire_refresh_lock(dict, opts, body.refresh_token, keys, owner, read_only)
     if not state then
       if json == stale_refresh_error then
@@ -2199,11 +2221,20 @@ local function refreshed_tokens(opts, refresh_token)
     end
     local value = dict:get(keys.result)
     local published = value and cjson_s.decode(value)
-    if not (published and published.json) then
+    local tokens = published and published.json
+    if not tokens then
+      local fallback = dict:get(keys.revoke)
+      tokens = fallback and cjson_s.decode(fallback)
+    end
+    if not tokens then
+      local state = dict:get(keys.state)
+      if state and state:find("has an unknown outcome", 1, true) then
+        log(WARN, "logout could not determine which successor tokens to revoke")
+      end
       break
     end
-    chain[#chain + 1] = published.json
-    refresh_token = published.json.refresh_token
+    chain[#chain + 1] = tokens
+    refresh_token = tokens.refresh_token
   end
   return chain
 end
@@ -2400,6 +2431,16 @@ local function openidc_access_token(opts, session, try_to_renew)
     return nil, err
   end
 
+  if session.exchange_once and ngx.shared.refresh then
+    -- The winner may have used a cached result. Preserve its original issue time.
+    local keys = refresh_keys(opts, refresh_token)
+    local ttl = math.max(session.stale_ttl or 1, 1)
+    local dict = ngx.shared.refresh
+    if not dict:expire(keys.result, ttl) then
+      dict:expire(keys.revoke, ttl)
+      dict:expire(keys.state, ttl)
+    end
+  end
   return session:get("access_token"), err
 end
 

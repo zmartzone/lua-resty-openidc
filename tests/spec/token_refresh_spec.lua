@@ -318,21 +318,55 @@ describe("if the tokens of another refresh have expired and the refresh token is
   teardown(test_support.stop_server)
   local _, _, cookies = test_support.login()
   os.execute("sleep 1.5")
-  local function request()
+  local function request(cookie)
     local _, status = http.request({
       url = "http://localhost/default/t",
       redirect = false,
-      headers = { cookie = cookies },
+      headers = { cookie = cookie },
     })
     return status
   end
-  request()
-  request()
+  local results = test_support.parallel("/default/t", cookies, 1)
+  local status = request(test_support.saved_cookie(results))
   it("the expired tokens are not reused", function()
+    assert.are.equals(200, status)
     local _, refreshes = test_support.load("/tmp/server/logs/error.log"):gsub("Received token request:[^\n]*grant_type=refresh_token", "")
     assert.are.equals(2, refreshes)
   end)
 end)
+
+for _, no_dict in ipairs({ true, false }) do
+  local scenario = no_dict and "without a refresh dictionary" or "when publication failed"
+  describe("a stale session " .. scenario, function()
+    test_support.start_server({
+      token_response_expires_in = 0,
+      token_rotation = true,
+      no_refresh_dict = no_dict,
+      refresh_publish_fails = not no_dict,
+      revocation_test = { exchange_once = true },
+    })
+    teardown(test_support.stop_server)
+    local _, _, cookie = test_support.login()
+    local function request()
+      return http.request({
+        url = "http://127.0.0.1/default/t",
+        headers = { cookie = cookie },
+        redirect = false,
+      })
+    end
+    it("does not redeem the spent refresh token on a cache miss", function()
+      local _, first = request()
+      local _, second, headers = request()
+      assert.are.equals(200, first)
+      assert.are.equals(401, second)
+      assert.is_nil(headers.location)
+      assert.error_log_contains("retry with the latest session cookie")
+      local state = test_support.rotation_state()
+      assert.are.equals(1, state.calls)
+      assert.is_false(state.family_revoked)
+    end)
+  end)
+end
 
 describe("if a refresh does not get the lock in time", function()
   test_support.start_server({

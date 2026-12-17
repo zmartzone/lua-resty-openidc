@@ -456,13 +456,18 @@ Currently up to five caches are used
   `opts.refresh_lock_exptime` seconds, by default the longest a call of the
   token endpoint can take with `opts.timeout` (in milliseconds, like the
   option); it must not be shorter, and a refresh that does not finish blocks
-  its refresh token for twice as long. The tokens are kept for the `stale_ttl`
-  of the session, so that a request with a stale cookie goes on with them and a
-  logout with `revoke_tokens_on_logout` revokes them too, also when the refresh
-  is still in progress. With `exchange_once`, a request with an old cookie can
+  its refresh token for twice as long. With `exchange_once`, a successful
+  session save resets the cache entry's remaining lifetime to `stale_ttl`
+  (at least one second), without extending the access token's lifetime.
+  A request with an old cookie can
   reuse a cached access token while it is valid. If no usable successor is
   cached, `authenticate` returns `cached access token expired; retry with the latest session cookie`
   without redirecting. Only the current cookie can save another rotation.
+  This also applies to a known stale session when the cache is unavailable.
+  With `revoke_tokens_on_logout`, if the full response cannot be cached, the
+  library tries to retain just the access and refresh tokens for revocation.
+  If both writes fail, logout may miss those tokens. The library logs a
+  warning and still attempts to revoke the tokens it can retrieve.
   The cache is local to an NGINX instance, see below. A
   warning is logged when the cache is not declared and refreshes are not
   coordinated. This cache will contain one entry per refreshed token for a few
