@@ -138,6 +138,9 @@ if REFRESH_PUBLISH_FAILS then
   local dict = ngx.shared.refresh
   ngx.shared.refresh = setmetatable({}, { __index = function(_, name)
     return function(_, key, ...)
+      if REVOKE_CACHE_FAILS and name == "safe_set" and key:find("^openidc%-refresh%-revoke:") then
+        return nil, "no memory"
+      end
       if name == "set" and key:find("^openidc%-refresh%-result:") then
         return nil, "no memory"
       end
@@ -310,6 +313,9 @@ http {
                 if SHARE_OIDC_OPTS then
                   test_globals.shared_oidc_opts = opts
                 end
+              end
+              if REGENERATED_DELAY > 0 then
+                opts.lifecycle = { on_regenerated = function() test_globals.delay(REGENERATED_DELAY) end }
               end
               if opts.decorate then
                 opts.http_request_decorator = opts.decorate == "body" and test_globals.body_decorator or test_globals.query_decorator
@@ -933,6 +939,7 @@ local function write_template(out, template, custom_config)
     :gsub("REFRESH_RESPONSE_CONTAINS_ID_TOKEN", refresh_response_contains_id_token)
     :gsub("ACCESS_TOKEN_OPTS", serpent.block(access_token_opts, {comment = false }))
     :gsub("JWK_DELAY_RESPONSE", ((custom_config["delay_response"] or {}).jwk or DEFAULT_DELAY_RESPONSE))
+    :gsub("REGENERATED_DELAY", ((custom_config["delay_response"] or {}).regenerated or 0))
     :gsub("TOKEN_DELAY_RESPONSE", ((custom_config["delay_response"] or {}).token or DEFAULT_DELAY_RESPONSE))
     :gsub("DISCOVERY_DELAY_RESPONSE", ((custom_config["delay_response"] or {}).discovery or DEFAULT_DELAY_RESPONSE))
     :gsub("USERINFO_DELAY_RESPONSE", ((custom_config["delay_response"] or {}).userinfo or DEFAULT_DELAY_RESPONSE))
@@ -965,6 +972,7 @@ local function write_template(out, template, custom_config)
     :gsub("TOKEN_ROTATION", custom_config["token_rotation"] and "true" or DEFAULT_TOKEN_ROTATION)
     :gsub("REFRESH_SHARED_DICT", custom_config["no_refresh_dict"] and "" or "lua_shared_dict refresh 1m;")
     :gsub("REFRESH_KEEPS_TOKEN", custom_config["refresh_keeps_token"] and "true" or "false")
+    :gsub("REVOKE_CACHE_FAILS", custom_config["revoke_cache_fails"] and "true" or "false")
     :gsub("REFRESH_PUBLISH_FAILS", custom_config["refresh_publish_fails"] and "true" or DEFAULT_REFRESH_PUBLISH_FAILS)
     :gsub("SESSION_SAVE_FAILS", custom_config["session_save_fails"] and "true" or DEFAULT_SESSION_SAVE_FAILS)
     :gsub("SESSION_START_FAILS", custom_config["session_start_fails"] and "true" or DEFAULT_SESSION_START_FAILS)

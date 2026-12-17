@@ -207,7 +207,8 @@ end)
 
 describe("if another request has already refreshed and saved the session", function()
   test_support.start_server({
-    token_response_expires_in = 0,
+    token_response_expires_in = 10,
+    oidc_opts = { access_token_expires_leeway = 100 },
     revocation_test = {
       exchange_once = true,
     },
@@ -317,21 +318,55 @@ describe("if the tokens of another refresh have expired and the refresh token is
   teardown(test_support.stop_server)
   local _, _, cookies = test_support.login()
   os.execute("sleep 1.5")
-  local function request()
+  local function request(cookie)
     local _, status = http.request({
       url = "http://localhost/default/t",
       redirect = false,
-      headers = { cookie = cookies },
+      headers = { cookie = cookie },
     })
     return status
   end
-  request()
-  request()
+  local results = test_support.parallel("/default/t", cookies, 1)
+  local status = request(test_support.saved_cookie(results))
   it("the expired tokens are not reused", function()
+    assert.are.equals(200, status)
     local _, refreshes = test_support.load("/tmp/server/logs/error.log"):gsub("Received token request:[^\n]*grant_type=refresh_token", "")
     assert.are.equals(2, refreshes)
   end)
 end)
+
+for _, no_dict in ipairs({ true, false }) do
+  local scenario = no_dict and "without a refresh dictionary" or "when publication failed"
+  describe("a stale session " .. scenario, function()
+    test_support.start_server({
+      token_response_expires_in = 0,
+      token_rotation = true,
+      no_refresh_dict = no_dict,
+      refresh_publish_fails = not no_dict,
+      revocation_test = { exchange_once = true },
+    })
+    teardown(test_support.stop_server)
+    local _, _, cookie = test_support.login()
+    local function request()
+      return http.request({
+        url = "http://127.0.0.1/default/t",
+        headers = { cookie = cookie },
+        redirect = false,
+      })
+    end
+    it("does not redeem the spent refresh token on a cache miss", function()
+      local _, first = request()
+      local _, second, headers = request()
+      assert.are.equals(200, first)
+      assert.are.equals(401, second)
+      assert.is_nil(headers.location)
+      assert.error_log_contains("retry with the latest session cookie")
+      local state = test_support.rotation_state()
+      assert.are.equals(1, state.calls)
+      assert.is_false(state.family_revoked)
+    end)
+  end)
+end
 
 describe("if a refresh does not get the lock in time", function()
   test_support.start_server({
@@ -343,6 +378,7 @@ describe("if a refresh does not get the lock in time", function()
     },
     revocation_test = {
       exchange_once = true,
+      stale_ttl = 2,
     },
   })
   teardown(test_support.stop_server)
@@ -356,43 +392,99 @@ describe("if a refresh does not get the lock in time", function()
     assert.is_false(state.concurrent)
     assert.is_false(state.family_revoked)
   end)
-  it("only the request that refreshed goes on", function()
-    local statuses = { results[1].status, results[2].status }
-    table.sort(statuses)
-    assert.are.same({ 200, 302 }, statuses)
+  it("only the refresh owner sets a cookie, which still works after cache expiry", function()
+    local owner, waiter = results[1], results[2]
+    if owner.status ~= 200 then
+      owner, waiter = waiter, owner
+    end
+    assert.are.equals(200, owner.status)
+    assert.are.equals(401, waiter.status)
+    assert.is_nil(waiter.cookie)
+    local cookie = test_support.saved_cookie({ owner })
+    assert.is_not_nil(cookie)
+    os.execute("sleep 3")
+    local _, status = http.request({
+      url = "http://127.0.0.1/default/t",
+      headers = { cookie = cookie },
+      redirect = false,
+    })
+    assert.are.equals(200, status)
+    local after = test_support.rotation_state()
+    assert.are.equals(2, after.calls)
+    assert.is_false(after.family_revoked)
   end)
 end)
 
-describe("if the tokens of another refresh have expired and the refresh token is rotated", function()
+for name, opts in pairs({
+  ["client ID"] = { client_id = "another-client" },
+  ["issuer"] = { discovery = { issuer = "https://another-issuer.example" } },
+}) do
+  describe("when the same opaque refresh token is used with a different " .. name, function()
+    test_support.start_server({
+      token_response_expires_in = 10,
+      oidc_opts = { access_token_expires_leeway = 100 },
+      access_token_opts = opts,
+      refresh_response_contains_id_token = "false",
+    })
+    teardown(test_support.stop_server)
+    local _, _, cookie = test_support.login()
+    local function request(path)
+      local _, status = http.request({
+        url = "http://127.0.0.1" .. path,
+        headers = { cookie = cookie },
+        redirect = false,
+      })
+      return status
+    end
+    it("performs a separate refresh for each client and issuer", function()
+      assert.are.equals(200, request("/default/t"))
+      assert.are.equals(200, request("/access_token"))
+      local _, calls = test_support.load("/tmp/server/logs/error.log"):gsub("Received token request:[^\n]*grant_type=refresh_token", "")
+      assert.are.equals(2, calls)
+    end)
+  end)
+end
+
+describe("when a stale cookie outlives the refreshed access token", function()
   test_support.start_server({
     token_response_expires_in = 2,
     token_rotation = true,
-    revocation_test = {
-      exchange_once = true,
-    },
+    revocation_test = { exchange_once = true, stale_ttl = 4 },
   })
   teardown(test_support.stop_server)
   local _, _, cookies = test_support.login()
-  local function request()
-    local _, status = http.request({
-      url = "http://localhost/default/t",
-      redirect = false,
-      headers = { cookie = cookies },
-    })
-    return status
-  end
   os.execute("sleep 2")
-  local first_status = request()
-  -- the cookie is stale now, and the tokens of the first refresh have expired
+  local results = test_support.parallel("/default/t", cookies, 1)
+  local current_cookie = test_support.saved_cookie(results)
   os.execute("sleep 2")
-  local second_status = request()
-  local state = test_support.rotation_state()
-  it("the latest refresh token gets the second request new tokens", function()
-    assert.are.equals(200, first_status)
-    assert.are.equals(200, second_status)
-    assert.are.equals(2, state.calls)
-    assert.are.equals("r2", state.current)
-    assert.is_false(state.family_revoked)
+  local _, status, headers = http.request({
+    url = "http://localhost/default/t",
+    redirect = false,
+    headers = { cookie = cookies },
+  })
+  local before = test_support.rotation_state()
+
+  -- After the cached r0 -> r1 result expires, the browser must still be able to use r1.
+  os.execute("sleep 3")
+  local _, current_status = http.request({
+    url = "http://localhost/default/t",
+    redirect = false,
+    headers = { cookie = current_cookie },
+  })
+  local after = test_support.rotation_state()
+  it("asks the stale request to retry without consuming r1 or starting authorization", function()
+    assert.are.equals(200, results[1].status)
+    assert.are.equals(401, status)
+    assert.is_nil(headers.location)
+    assert.error_log_contains("retry with the latest session cookie")
+    assert.are.equals(1, before.calls)
+    assert.are.equals("r1", before.current)
+  end)
+  it("lets the current cookie rotate r1 after cache expiry", function()
+    assert.are.equals(200, current_status)
+    assert.are.equals(2, after.calls)
+    assert.are.equals("r2", after.current)
+    assert.is_false(after.family_revoked)
   end)
 end)
 
@@ -500,13 +592,13 @@ describe("if a request arrives after the lock of a refresh in progress has expir
   end)
 end)
 
-describe("if more requests than the chain allows refresh the tokens at once that were expired when they were issued", function()
+describe("when exchange_once is disabled and concurrent refreshes reach the chain limit", function()
   test_support.start_server({
     token_response_expires_in = 0,
     token_rotation = true,
     delay_response = { token = 500 },
     revocation_test = {
-      exchange_once = true,
+      exchange_once = false,
     },
   })
   teardown(test_support.stop_server)
@@ -568,11 +660,11 @@ describe("if requests refresh the tokens at once that were expired when they wer
   os.execute("sleep 1.5")
   local results = test_support.parallel("/default/t", cookies, 3)
   local state = test_support.rotation_state()
-  it("each request refreshes with the refresh token of the one before", function()
-    for _, result in ipairs(results) do
-      assert.are.equals(200, result.status)
-    end
-    assert.are.equals(3, state.calls)
+  it("only the owner rotates the token, even if the other requests opened before it saved", function()
+    local statuses = { results[1].status, results[2].status, results[3].status }
+    table.sort(statuses)
+    assert.are.same({ 200, 401, 401 }, statuses)
+    assert.are.equals(1, state.calls)
     assert.is_false(state.concurrent)
     assert.is_false(state.family_revoked)
   end)

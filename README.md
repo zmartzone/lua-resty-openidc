@@ -446,21 +446,29 @@ Currently up to five caches are used
   minutes. This cache will contain one entry per verified JWT -
   usually this will be a few kB per token.
 * the cache named `refresh` coordinates concurrent refreshes of an expired
-  access token within an NGINX instance. Requests with the same refresh token
-  wait for the first one and use its tokens, so a rotated refresh token is not
-  used twice. A request that cannot get the lock within
-  `opts.refresh_lock_timeout` seconds fails to refresh and the user is sent to
-  the OP, instead of using a refresh token that may be spent. So does a request
-  that finds that the refresh before it failed, did not finish, or has an
-  unknown outcome (the OP did not answer, or the tokens could not be stored),
-  until the `stale_ttl` of the session has passed. The lock lasts
+  access token within an NGINX instance. Requests sharing the same issuer,
+  client ID and refresh token wait for the first request and reuse its tokens.
+  If a request waits longer than `opts.refresh_lock_timeout` seconds,
+  `authenticate` returns an error without starting a new authorization flow.
+  This lets the refresh owner save the new session cookie. The same applies
+  when the cache records a failed, unfinished or uncertain refresh attempt.
+  The lock lasts
   `opts.refresh_lock_exptime` seconds, by default the longest a call of the
   token endpoint can take with `opts.timeout` (in milliseconds, like the
   option); it must not be shorter, and a refresh that does not finish blocks
-  its refresh token for twice as long. The tokens are kept for the `stale_ttl`
-  of the session, so that a request with a stale cookie goes on with them and a
-  logout with `revoke_tokens_on_logout` revokes them too, also when the refresh
-  is still in progress. The cache is local to an NGINX instance, see below. A
+  its refresh token for twice as long. With `exchange_once`, a successful
+  session save resets the cache entry's remaining lifetime to `stale_ttl`
+  (at least one second), without extending the access token's lifetime.
+  A request with an old cookie can
+  reuse a cached access token while it is valid. If no usable successor is
+  cached, `authenticate` returns `cached access token expired; retry with the latest session cookie`
+  without redirecting. Only the current cookie can save another rotation.
+  This also applies to a known stale session when the cache is unavailable.
+  With `revoke_tokens_on_logout`, if the full response cannot be cached, the
+  library tries to retain just the access and refresh tokens for revocation.
+  If both writes fail, logout may miss those tokens. The library logs a
+  warning and still attempts to revoke the tokens it can retrieve.
+  The cache is local to an NGINX instance, see below. A
   warning is logged when the cache is not declared and refreshes are not
   coordinated. This cache will contain one entry per refreshed token for a few
   seconds - usually this will be a few kB per token.
