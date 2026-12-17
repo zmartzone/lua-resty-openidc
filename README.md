@@ -480,8 +480,9 @@ rejects the second use, or revokes the whole token family, and the user has to
 log in again. To reduce this, allow a short reuse (grace) period for refresh
 tokens at the OP; a few seconds cover requests that arrive together. For
 example Keycloak has `Refresh Token Max Reuse` (a number of reuses, not a
-time) in the token settings of the realm once `Revoke Refresh Token` is on, and Okta, Auth0 and Amazon Cognito have a grace period or leeway for
-refresh token rotation. A request that uses a stale cookie long afterwards is
+time) in the token settings of the realm once `Revoke Refresh Token` is on,
+and Okta, Auth0 and Amazon Cognito have a grace period or leeway for refresh
+token rotation. A request that uses a stale cookie long afterwards is
 not covered.
 
 ## Caching of Introspection and JWT Verification Results
