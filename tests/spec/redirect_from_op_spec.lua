@@ -74,6 +74,51 @@ describe("when a redirect is received", function()
   end)
 end)
 
+local function check_return_url(path, expected)
+  local _, _, headers = http.request({
+    url = "http://localhost" .. path,
+    redirect = false
+  })
+  test_support.register_nonce(headers)
+  local _, status, callback = http.request({
+    url = "http://localhost/default/redirect_uri?code=foo&state=" .. test_support.grab(headers, "state"),
+    headers = { cookie = test_support.extract_cookies(headers) },
+    redirect = false
+  })
+  assert.are.equals(302, status)
+  assert.are.equals(expected, callback.location)
+end
+
+describe("post-login return URLs", function()
+  test_support.start_server()
+  teardown(test_support.stop_server)
+
+  it("rejects a network-path reference", function()
+    check_return_url("//default/t", "/")
+  end)
+  it("rejects a backslash in the path", function()
+    check_return_url("/default/a\\b", "/")
+  end)
+  it("preserves a local path and query", function()
+    local path = "/default/t?next=//example.org/a"
+    check_return_url(path, path)
+  end)
+end)
+
+for _, saved in ipairs({
+  "//example.org/t", "/\\example.org/t", "https://example.org/t",
+  "http://localhost:8080/t", "/bad\tpath"
+}) do
+  describe("an unsafe return URL saved before the upgrade: " .. saved, function()
+    test_support.start_server({ oidc_opts = { test_saved_url = saved } })
+    teardown(test_support.stop_server)
+
+    it("checks the saved destination again on callback", function()
+      check_return_url("/default/t", "/")
+    end)
+  end)
+end
+
 describe("when multiple authorization requests share the same session", function()
   test_support.start_server()
   teardown(test_support.stop_server)

@@ -661,6 +661,29 @@ local function openidc_prune_authorization_states(opts, authorization_states, cu
   end
 end
 
+-- Check both new targets and destinations saved by older sessions.
+local function openidc_safe_return_url(url)
+  if type(url) ~= "string" or url:find("%c") then
+    return "/"
+  end
+
+  local path = url:match("^[^?#]*")
+  if path:find("\\", 1, true) then
+    return "/"
+  end
+  if path:sub(1, 1) == "/" and path:sub(2, 2) ~= "/" then
+    return url
+  end
+
+  -- Preserve explicit absolute targets only for the current origin.
+  local scheme, authority = path:match("^(https?)://([^/]+)")
+  if scheme == ngx.var.scheme and authority and ngx.var.http_host
+      and authority:lower() == ngx.var.http_host:lower() then
+    return url
+  end
+  return "/"
+end
+
 -- send the browser of to the OP's authorization endpoint
 local function openidc_authorize(opts, session, target_url, prompt)
   local resty_random = require("resty.random")
@@ -717,6 +740,7 @@ local function openidc_authorize(opts, session, target_url, prompt)
     params.dpop_jkt = dpop_jkt
   end
 
+  target_url = openidc_safe_return_url(target_url)
   local now = ngx.time()
   local authorization_states = session:get("authorization_states") or {}
   authorization_states[state] = {
@@ -1696,7 +1720,7 @@ local function openidc_authorization_response(opts, session)
     log(ERROR, log_err)
     return nil, client_err, session:get("original_url"), session
   end
-  local original_url = authorization_state.original_url or session:get("original_url")
+  local original_url = openidc_safe_return_url(authorization_state.original_url or session:get("original_url"))
 
   err = ensure_config(opts)
   if err then

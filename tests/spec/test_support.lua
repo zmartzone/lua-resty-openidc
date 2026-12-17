@@ -320,6 +320,14 @@ http {
               if opts.decorate then
                 opts.http_request_decorator = opts.decorate == "body" and test_globals.body_decorator or test_globals.query_decorator
               end
+              if opts.test_saved_url then
+                opts.lifecycle = { on_created = function(session, params)
+                  local states = session:get("authorization_states")
+                  states[params.state].original_url = opts.test_saved_url
+                  session:set("authorization_states", states)
+                  session:set("original_url", opts.test_saved_url)
+                end }
+              end
               local res, err, target, session = test_globals.oidc.authenticate(opts, nil, UNAUTH_ACTION, test_globals.session_opts)
               if err then
                 ngx.status = 401

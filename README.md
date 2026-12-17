@@ -362,6 +362,12 @@ provider (taking `Forwarded` and `X-Forwarded-*` HTTP headers into
 account). But you can also specify an absolute URI containing host and
 protocoll yourself.
 
+After login, `authenticate` redirects to the original request URI or the
+`target_url` passed by the caller. Use a local path starting with a single
+slash. Absolute HTTP(S) targets must match the request scheme and Host
+header (including any explicit port) as seen by NGINX. Behind a reverse
+proxy, prefer local paths. Unsafe destinations fall back to `/`.
+
 Before version 1.6.1 `opts.redirect_uri_path` has been the way to
 configure the `redirect_uri` without any option to take control over
 the protocoll and host parts.
