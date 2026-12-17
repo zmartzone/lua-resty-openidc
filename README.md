@@ -460,7 +460,11 @@ Currently up to five caches are used
   its refresh token for twice as long. The tokens are kept for the `stale_ttl`
   of the session, so that a request with a stale cookie goes on with them and a
   logout with `revoke_tokens_on_logout` revokes them too, also when the refresh
-  is still in progress. The cache is local to an NGINX instance, see below. A
+  is still in progress. With `exchange_once`, a request with an old cookie can
+  reuse a cached access token while it is valid. If no usable successor is
+  cached, `authenticate` returns `cached access token expired; retry with the latest session cookie`
+  without redirecting. Only the current cookie can save another rotation.
+  The cache is local to an NGINX instance, see below. A
   warning is logged when the cache is not declared and refreshes are not
   coordinated. This cache will contain one entry per refreshed token for a few
   seconds - usually this will be a few kB per token.

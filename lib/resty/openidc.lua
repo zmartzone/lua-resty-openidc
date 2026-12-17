@@ -2002,10 +2002,12 @@ local function get_refresh_result(dict, result_key, opts, refresh_token)
   dict:delete(result_key)
 end
 
+local stale_refresh_error = "cached access token expired; retry with the latest session cookie"
+
 -- returns "locked", or "completed" with the tokens of another refresh, the time of it and
 -- whether they have expired, or nil and an error; never goes on without the lock, as a refresh
 -- token that is used twice can revoke the tokens of the user
-local function acquire_refresh_lock(dict, opts, refresh_token, keys, owner)
+local function acquire_refresh_lock(dict, opts, refresh_token, keys, owner, read_only)
   local lock_key, result_key, state_key = keys.lock, keys.result, keys.state
   local exptime = refresh_lock_exptime(opts)
   local timeout = opts.refresh_lock_timeout or exptime
@@ -2014,6 +2016,9 @@ local function acquire_refresh_lock(dict, opts, refresh_token, keys, owner)
     local json, at, expired = get_refresh_result(dict, result_key, opts, refresh_token)
     if json then
       return "completed", json, at, expired
+    end
+    if read_only then
+      return nil, stale_refresh_error
     end
     local ok, err = dict:add(lock_key, owner, exptime)
     if ok then
@@ -2128,11 +2133,17 @@ local function refresh_tokens(opts, session, body)
   end
 
   -- the tokens of a refresh that expired already are refreshed with the latest refresh token
-  for _ = 1, refresh_chain_max do
+  for hop = 1, refresh_chain_max do
     local keys = refresh_keys(body.refresh_token)
     local owner = openidc_random_jti()
-    local state, json, at, expired = acquire_refresh_lock(dict, opts, body.refresh_token, keys, owner)
+    -- With exchange_once only the new cookie can persist another rotation.
+    -- Even a request opened before the exchange may already have lost the save race.
+    local read_only = hop > 1 and session.exchange_once
+    local state, json, at, expired = acquire_refresh_lock(dict, opts, body.refresh_token, keys, owner, read_only)
     if not state then
+      if json == stale_refresh_error then
+        return nil, json
+      end
       return nil, "unable to coordinate the refresh: " .. json
     end
 
@@ -2149,6 +2160,9 @@ local function refresh_tokens(opts, session, body)
       return json, nil, at
     end
     body.refresh_token = json.refresh_token
+  end
+  if session.exchange_once then
+    return nil, stale_refresh_error
   end
   return nil, "the access token has expired again after it was refreshed"
 end
@@ -2458,6 +2472,9 @@ function openidc.authenticate(opts, target_url, unauth_action, session_or_opts)
 
     -- refresh access_token if necessary
     access_token, err = openidc_access_token(opts, session, try_to_renew)
+    if err == stale_refresh_error then
+      return nil, err, target_url, session
+    end
     if err then
       log(ERROR, "lost access token:" .. err)
       err = nil
