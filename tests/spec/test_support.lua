@@ -1010,7 +1010,8 @@ end
 --   refresh token with the token response (a boolean in quotes, i.e. "true" or "false")
 -- - access_token_opts is a table containing options that are accepted by oidc.access_token
 -- - delay_response is a table specifying a delay for the response of various endpoint in ms
---   { jwk = 1, token = 1, discovery = 1, userinfo = 1, introspection = 1}
+--   { jwk = 1, token = 1, discovery = 1, userinfo = 1, introspection = 1, revocation = 1,
+--   regenerated = 1}; regenerated delays the on_regenerated handler of the session
 -- - worker_processes configures the number of nginx workers; defaults to 1
 -- - introspection_shared_dict_size configures the introspection shared dictionary size;
 --   defaults to 1m
@@ -1029,6 +1030,7 @@ end
 -- - refresh_keeps_token whether a refresh keeps the refresh token of the session
 -- - refresh_publish_fails makes the shared dictionary `refresh` fail to store the tokens of a
 --   refresh
+-- - revoke_cache_fails makes it fail to keep only the tokens that a logout revokes
 -- - session_save_fails makes the saves of the sessions fail once test_support.fail_session_saves
 --   has been called
 -- - session_start_fails makes the start of the session fail
