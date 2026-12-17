@@ -1922,12 +1922,12 @@ local function request_prefers_png_over_html()
 end
 
 -- Refreshes of a refresh token are serialized in the shared dictionary `refresh`. The
--- tokens of a refresh are kept under the digest of the refresh token that was used, so
--- that a request with a stale cookie goes on with them and a logout revokes them. A logout
--- marks the refresh token, so that a refresh that is still running revokes its tokens.
--- Until the tokens are published, what is known of a refresh is kept as its state, so that
--- a request that finds a refresh that did not finish, or whose outcome is unknown, fails
--- instead of using a refresh token that may be spent.
+-- tokens of a refresh are kept under the digest of the issuer, the client and the refresh
+-- token that was used, so that a request with a stale cookie goes on with them and a logout
+-- revokes them. A logout marks the refresh token, so that a refresh that is still running
+-- revokes its tokens. Until the tokens are published, what is known of a refresh is kept as
+-- its state, so that a request that finds a refresh that did not finish, or whose outcome is
+-- unknown, fails instead of using a refresh token that may be spent.
 local function refresh_keys(opts, refresh_token)
   -- Opaque refresh tokens are scoped to the issuer and client.
   local scope = { opts.discovery.issuer or opts.discovery.token_endpoint or "", opts.client_id or "", refresh_token }
@@ -2015,7 +2015,8 @@ end
 
 -- returns "locked", or "completed" with the tokens of another refresh, the time of it and
 -- whether they have expired, or nil and an error; never goes on without the lock, as a refresh
--- token that is used twice can revoke the tokens of the user
+-- token that is used twice can revoke the tokens of the user. A read only request does not take
+-- the lock: it gets an error when there are no tokens to use.
 local function acquire_refresh_lock(dict, opts, refresh_token, keys, owner, read_only)
   local lock_key, result_key, state_key = keys.lock, keys.result, keys.state
   local exptime = refresh_lock_exptime(opts)
@@ -2072,7 +2073,7 @@ local refresh_chain_max = 3
 
 -- Refreshes the tokens as the owner of the lock: calls the token endpoint, publishes the
 -- tokens or what is known of the refresh, and releases the lock. Returns the tokens, or nil
--- and an error.
+-- and an error, which is not followed by an authorization when the session is logged out.
 local function refresh_as_owner(dict, opts, session, keys, owner, call)
   local json, err, status
   local outcome
@@ -2138,7 +2139,8 @@ local refresh_uncoordinated_logged
 
 -- Calls the token endpoint to refresh the tokens, or returns the tokens that another request
 -- has refreshed from the same refresh token. Returns the tokens and the time of the refresh,
--- when it was not this request.
+-- when it was not this request. An error that must not be followed by an authorization, so that
+-- the request that refreshes can save the session, has true as its fourth value.
 local function refresh_tokens(opts, session, body)
   local call = function()
     return openidc.call_token_endpoint(opts, opts.discovery.token_endpoint, body, opts.token_endpoint_auth_method)
@@ -2202,6 +2204,8 @@ end
 -- the tokens that other requests have refreshed from the tokens of a stale cookie,
 -- following the chain of refreshes. A logout marks each refresh token and waits for a refresh
 -- that is running, so that the tokens of the refresh are published, or revoked by the refresh.
+-- When the full response could not be published, the access and refresh tokens that were kept
+-- for the logout are used.
 local function refreshed_tokens(opts, refresh_token)
   local dict = ngx.shared.refresh
   local opts_err = dict and check_refresh_lock_opts(opts)
