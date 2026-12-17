@@ -344,6 +344,7 @@ describe("if a refresh does not get the lock in time", function()
     },
     revocation_test = {
       exchange_once = true,
+      stale_ttl = 2,
     },
   })
   teardown(test_support.stop_server)
@@ -357,12 +358,58 @@ describe("if a refresh does not get the lock in time", function()
     assert.is_false(state.concurrent)
     assert.is_false(state.family_revoked)
   end)
-  it("only the request that refreshed goes on", function()
-    local statuses = { results[1].status, results[2].status }
-    table.sort(statuses)
-    assert.are.same({ 200, 302 }, statuses)
+  it("only the refresh owner sets a cookie, which still works after cache expiry", function()
+    local owner, waiter = results[1], results[2]
+    if owner.status ~= 200 then
+      owner, waiter = waiter, owner
+    end
+    assert.are.equals(200, owner.status)
+    assert.are.equals(401, waiter.status)
+    assert.is_nil(waiter.cookie)
+    local cookie = test_support.saved_cookie({ owner })
+    assert.is_not_nil(cookie)
+    os.execute("sleep 3")
+    local _, status = http.request({
+      url = "http://127.0.0.1/default/t",
+      headers = { cookie = cookie },
+      redirect = false,
+    })
+    assert.are.equals(200, status)
+    local after = test_support.rotation_state()
+    assert.are.equals(2, after.calls)
+    assert.is_false(after.family_revoked)
   end)
 end)
+
+for name, opts in pairs({
+  ["client ID"] = { client_id = "another-client" },
+  ["issuer"] = { discovery = { issuer = "https://another-issuer.example" } },
+}) do
+  describe("when the same opaque refresh token is used with a different " .. name, function()
+    test_support.start_server({
+      token_response_expires_in = 10,
+      oidc_opts = { access_token_expires_leeway = 100 },
+      access_token_opts = opts,
+      refresh_response_contains_id_token = "false",
+    })
+    teardown(test_support.stop_server)
+    local _, _, cookie = test_support.login()
+    local function request(path)
+      local _, status = http.request({
+        url = "http://127.0.0.1" .. path,
+        headers = { cookie = cookie },
+        redirect = false,
+      })
+      return status
+    end
+    it("performs a separate refresh for each client and issuer", function()
+      assert.are.equals(200, request("/default/t"))
+      assert.are.equals(200, request("/access_token"))
+      local _, calls = test_support.load("/tmp/server/logs/error.log"):gsub("Received token request:[^\n]*grant_type=refresh_token", "")
+      assert.are.equals(2, calls)
+    end)
+  end)
+end
 
 describe("when a stale cookie outlives the refreshed access token", function()
   test_support.start_server({

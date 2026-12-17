@@ -1928,8 +1928,10 @@ end
 -- Until the tokens are published, what is known of a refresh is kept as its state, so that
 -- a request that finds a refresh that did not finish, or whose outcome is unknown, fails
 -- instead of using a refresh token that may be spent.
-local function refresh_keys(refresh_token)
-  local digest = b64url(openidc_sha256(refresh_token))
+local function refresh_keys(opts, refresh_token)
+  -- Opaque refresh tokens are scoped to the issuer and client.
+  local scope = { opts.discovery.issuer or opts.discovery.token_endpoint or "", opts.client_id or "", refresh_token }
+  local digest = b64url(openidc_sha256(cjson.encode(scope)))
   return {
     lock = "openidc-refresh-lock:" .. digest,
     result = "openidc-refresh-result:" .. digest,
@@ -2004,6 +2006,12 @@ end
 
 local stale_refresh_error = "cached access token expired; retry with the latest session cookie"
 
+-- Starting authorization saves the session and can win the exchange before the
+-- refresh owner saves its new tokens. Tell authenticate to leave the cookie alone.
+local function refresh_error_without_redirect(err)
+  return nil, err, nil, true
+end
+
 -- returns "locked", or "completed" with the tokens of another refresh, the time of it and
 -- whether they have expired, or nil and an error; never goes on without the lock, as a refresh
 -- token that is used twice can revoke the tokens of the user
@@ -2067,9 +2075,8 @@ local refresh_chain_max = 3
 local function refresh_as_owner(dict, opts, session, keys, owner, call)
   local json, err, status
   local outcome
-  if dict:get(keys.logout) then
-    err = "the session is logged out"
-  else
+  local logged_out = dict:get(keys.logout)
+  if not logged_out then
     json, err, status = call()
     if err then
       err = tostring(err):sub(1, 300)
@@ -2096,11 +2103,14 @@ local function refresh_as_owner(dict, opts, session, keys, owner, call)
   if dict:get(keys.lock) == owner then
     dict:delete(keys.lock)
   end
-  if not err and dict:get(keys.logout) then
+  if not logged_out and not err and dict:get(keys.logout) then
     -- a logout started while the token endpoint was called
     openidc_revoke_token(opts, "refresh_token", json.refresh_token)
     openidc_revoke_token(opts, "access_token", json.access_token)
-    err = "the session is logged out"
+    logged_out = true
+  end
+  if logged_out then
+    return refresh_error_without_redirect("the session is logged out")
   end
   return not err and json or nil, err
 end
@@ -2134,7 +2144,7 @@ local function refresh_tokens(opts, session, body)
 
   -- the tokens of a refresh that expired already are refreshed with the latest refresh token
   for hop = 1, refresh_chain_max do
-    local keys = refresh_keys(body.refresh_token)
+    local keys = refresh_keys(opts, body.refresh_token)
     local owner = openidc_random_jti()
     -- With exchange_once only the new cookie can persist another rotation.
     -- Even a request opened before the exchange may already have lost the save race.
@@ -2142,9 +2152,9 @@ local function refresh_tokens(opts, session, body)
     local state, json, at, expired = acquire_refresh_lock(dict, opts, body.refresh_token, keys, owner, read_only)
     if not state then
       if json == stale_refresh_error then
-        return nil, json
+        return refresh_error_without_redirect(json)
       end
-      return nil, "unable to coordinate the refresh: " .. json
+      return refresh_error_without_redirect("unable to coordinate the refresh: " .. json)
     end
 
     if state == "locked" then
@@ -2153,7 +2163,7 @@ local function refresh_tokens(opts, session, body)
 
     -- a logout that started after the refresh revokes these tokens
     if dict:get(keys.logout) then
-      return nil, "the session is logged out"
+      return refresh_error_without_redirect("the session is logged out")
     end
     log(DEBUG, "using the tokens that another request has already refreshed")
     if not expired then
@@ -2162,7 +2172,7 @@ local function refresh_tokens(opts, session, body)
     body.refresh_token = json.refresh_token
   end
   if session.exchange_once then
-    return nil, stale_refresh_error
+    return refresh_error_without_redirect(stale_refresh_error)
   end
   return nil, "the access token has expired again after it was refreshed"
 end
@@ -2180,7 +2190,7 @@ local function refreshed_tokens(opts, refresh_token)
   local chain, seen = {}, {}
   while dict and refresh_token and not seen[refresh_token] do
     seen[refresh_token] = true
-    local keys = refresh_keys(refresh_token)
+    local keys = refresh_keys(opts, refresh_token)
     dict:set(keys.logout, true, refresh_lock_exptime(opts))
     local elapsed = 0
     while dict:get(keys.lock) and elapsed < (opts.refresh_lock_timeout or refresh_lock_exptime(opts)) do
@@ -2200,6 +2210,8 @@ end
 
 -- revoke the tokens, and the ones that other requests have refreshed from them
 local function revoke_tokens_and_refreshed(opts, refresh_token, access_token)
+  -- Mark logout and snapshot successors before network calls can outlive the cache.
+  local chain = refreshed_tokens(opts, refresh_token)
   local revoked = { [refresh_token or ""] = true, [access_token or ""] = true }
   if refresh_token then
     openidc_revoke_token(opts, "refresh_token", refresh_token)
@@ -2207,8 +2219,7 @@ local function revoke_tokens_and_refreshed(opts, refresh_token, access_token)
   if access_token then
     openidc_revoke_token(opts, "access_token", access_token)
   end
-  -- the cookie may be stale, which a session only learns when it is saved
-  for _, json in ipairs(refreshed_tokens(opts, refresh_token)) do
+  for _, json in ipairs(chain) do
     if json.refresh_token and not revoked[json.refresh_token] then
       revoked[json.refresh_token] = true
       openidc_revoke_token(opts, "refresh_token", json.refresh_token)
@@ -2331,10 +2342,10 @@ local function openidc_access_token(opts, session, try_to_renew)
     openidc_set_dpop_nonce("token", session:get("dpop_token_nonce"))
   end
 
-  local json, at
-  json, err, at = refresh_tokens(opts, session, body)
+  local json, at, no_redirect
+  json, err, at, no_redirect = refresh_tokens(opts, session, body)
   if err then
-    return nil, err
+    return nil, err, no_redirect
   end
   current_time = at and math.floor(at) or current_time
   local id_token
@@ -2471,8 +2482,9 @@ function openidc.authenticate(opts, target_url, unauth_action, session_or_opts)
       and store_in_session(opts, 'access_token') then
 
     -- refresh access_token if necessary
-    access_token, err = openidc_access_token(opts, session, try_to_renew)
-    if err == stale_refresh_error then
+    local no_redirect
+    access_token, err, no_redirect = openidc_access_token(opts, session, try_to_renew)
+    if no_redirect then
       return nil, err, target_url, session
     end
     if err then

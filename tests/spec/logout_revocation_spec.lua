@@ -388,6 +388,36 @@ describe("when a logout presents a stale cookie and revoke_tokens_on_logout is s
   end)
 end)
 
+describe("when revoking the original tokens takes longer than the refresh cache lifetime", function()
+  test_support.start_server({
+    token_response_expires_in = 0,
+    token_rotation = true,
+    delay_response = { revocation = 1300 },
+    oidc_opts = {
+      revoke_tokens_on_logout = true,
+      discovery = { revocation_endpoint = "http://127.0.0.1/revocation" },
+    },
+    revocation_test = { exchange_once = true, stale_ttl = 2 },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookie = test_support.login()
+  local function request(path)
+    local _, status = http.request({
+      url = "http://127.0.0.1/default/" .. path,
+      headers = { cookie = cookie },
+      redirect = false,
+    })
+    return status
+  end
+  it("revokes the tokens of the stale cookie and its successor", function()
+    assert.are.equals(200, request("t"))
+    assert.are.equals(200, request("logout"))
+    for _, token in ipairs({ "r0", "a0", "r1", "a1" }) do
+      assert.error_log_contains("[ &]token=" .. token .. "[&,]")
+    end
+  end)
+end)
+
 describe("when a logout starts while a refresh of the tokens is in progress", function()
   test_support.start_server({
     token_response_expires_in = 2,

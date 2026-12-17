@@ -7,6 +7,8 @@
 - on logout, revoke the sessions and the tokens that other requests have saved
   from the cookie, also those of a refresh in progress; return the failure of
   saving or destroying a session
+- isolate refreshes by issuer and client, return coordination errors without
+  starting authorization, and collect successor tokens before revocation calls
 - require lua-resty-session 4.5.0-1; see #582; thanks @Hockenba
 
 11/29/2026
