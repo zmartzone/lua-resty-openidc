@@ -1,3 +1,8 @@
+12/19/2026
+- validate the login return URL before saving and redirecting
+- update the test image to OpenResty 1.31.9.1-2-jammy
+- release 1.9.5
+
 12/14/2026
 - go on with the refreshed tokens when another request has already saved the
   session instead of redirecting the user to the OP, and serialize concurrent
