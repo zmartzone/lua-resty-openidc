@@ -194,6 +194,14 @@ h2JHukolz9xf6qN61QMLSd83+kwoBr2drp6xg3eGDLIkQCQLrkY=
              --access_token_expires_leeway = 0
              --  Expiration leeway for access_token renewal. If this is set, renewal will happen access_token_expires_leeway seconds before the token expiration. This avoids errors in case the access_token just expires when arriving to the OAuth Resource Server.
 
+             --refresh_lock_timeout = <the lock lifetime>
+             -- Maximum time in seconds that a request waits for a refresh of the same refresh token
+             -- that is in progress, see the cache `refresh`. On timeout, the refresh fails.
+
+             --refresh_lock_exptime = <the longest a call of the token endpoint can take>
+             -- Lifetime in seconds of the lock of a refresh. It must not be shorter than a call of the
+             -- token endpoint, which can take the connect, send and read timeouts of opts.timeout.
+
              --force_reauthorize = false
              -- When force_reauthorize is set to true the authorization flow will be executed even if a token has been cached already
              --session_contents = {id_token=true}
@@ -225,6 +233,7 @@ h2JHukolz9xf6qN61QMLSd83+kwoBr2drp6xg3eGDLIkQCQLrkY=
 
              --revoke_tokens_on_logout = false
              -- When revoke_tokens_on_logout is set to true a logout notifies the authorization server that previously obtained refresh and access tokens are no longer needed. This requires that revocation_endpoint is discoverable.
+             -- When the session cannot be revoked at logout (e.g. its revocation store is unreachable), the tokens are still revoked and the failure is returned instead of redirecting. lua-resty-session clears the cookie anyway, and a copy of it stays valid until it times out.
              -- If there is no revocation endpoint supplied or if there are errors on revocation the user will not be notified and the logout process continues normally.
 
              -- Optional : use outgoing proxy to the OpenID Connect provider endpoints with the proxy_opts table :
@@ -404,7 +413,7 @@ caches](https://github.com/openresty/lua-nginx-module/#lua_shared_dict)
 for several things. If you want it to use the caches, you must use
 `lua_shared_dict` in your `nginx.conf` file.
 
-Currently up to four caches are used
+Currently up to five caches are used
 
 * the cache named `discovery` stores the OpenID Connect Disovery
   metadata of your OpenID Connect Provider. Cache items expire after
@@ -436,6 +445,45 @@ Currently up to four caches are used
   expires. Tokens with unknown expiry are not cached for two
   minutes. This cache will contain one entry per verified JWT -
   usually this will be a few kB per token.
+* the cache named `refresh` coordinates concurrent refreshes of an expired
+  access token within an NGINX instance. Requests sharing the same issuer,
+  client ID and refresh token wait for the first request and reuse its tokens.
+  If a request waits longer than `opts.refresh_lock_timeout` seconds,
+  `authenticate` returns an error without starting a new authorization flow.
+  This lets the refresh owner save the new session cookie. The same applies
+  when the cache records a failed, unfinished or uncertain refresh attempt.
+  The lock lasts
+  `opts.refresh_lock_exptime` seconds, by default the longest a call of the
+  token endpoint can take with `opts.timeout` (in milliseconds, like the
+  option); it must not be shorter, and a refresh that does not finish blocks
+  its refresh token for twice as long. With `exchange_once`, a successful
+  session save resets the cache entry's remaining lifetime to `stale_ttl`
+  (at least one second), without extending the access token's lifetime.
+  A request with an old cookie can
+  reuse a cached access token while it is valid. If no usable successor is
+  cached, `authenticate` returns `cached access token expired; retry with the latest session cookie`
+  without redirecting. Only the current cookie can save another rotation.
+  This also applies to a known stale session when the cache is unavailable.
+  With `revoke_tokens_on_logout`, if the full response cannot be cached, the
+  library tries to retain just the access and refresh tokens for revocation.
+  If both writes fail, logout may miss those tokens. The library logs a
+  warning and still attempts to revoke the tokens it can retrieve.
+  The cache is local to an NGINX instance, see below. A
+  warning is logged when the cache is not declared and refreshes are not
+  coordinated. This cache will contain one entry per refreshed token for a few
+  seconds - usually this will be a few kB per token.
+
+Refreshes of requests that reach different NGINX instances are not
+coordinated: two requests of a session that refresh at once use the same
+refresh token, and an OP that rotates refresh tokens with reuse detection then
+rejects the second use, or revokes the whole token family, and the user has to
+log in again. To reduce this, allow a short reuse (grace) period for refresh
+tokens at the OP; a few seconds cover requests that arrive together. For
+example Keycloak has `Refresh Token Max Reuse` (a number of reuses, not a
+time) in the token settings of the realm once `Revoke Refresh Token` is on,
+and Okta, Auth0 and Amazon Cognito have a grace period or leeway for refresh
+token rotation. A request that uses a stale cookie long afterwards is
+not covered.
 
 ## Caching of Introspection and JWT Verification Results
 

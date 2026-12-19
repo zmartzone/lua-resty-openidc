@@ -1,4 +1,5 @@
 local http = require("socket.http")
+local ltn12 = require("ltn12")
 local test_support = require("test_support")
 require 'busted.runner'()
 
@@ -514,5 +515,24 @@ describe("when a request_decorator has been specified when calling the discovery
   })
   it("the request contains the additional parameter", function()
     assert.error_log_contains('discovery uri_args:.*"foo"%s*:%s*"bar"')
+  end)
+end)
+
+describe("when the session cannot be saved while starting the authorization", function()
+  test_support.start_server({
+    session_save_fails = true,
+  })
+  teardown(test_support.stop_server)
+  test_support.fail_session_saves()
+  local response_body = {}
+  local _, status, headers = http.request({
+    url = "http://127.0.0.1/default/t",
+    redirect = false,
+    sink = ltn12.sink.table(response_body),
+  })
+  it("returns the error without redirecting", function()
+    assert.are.equals(401, status)
+    assert.truthy(string.find(table.concat(response_body), "session save failed", 1, true))
+    assert.is_nil(headers.location)
   end)
 end)
