@@ -343,24 +343,24 @@ h2JHukolz9xf6qN61QMLSd83+kwoBr2drp6xg3eGDLIkQCQLrkY=
 ## About `redirect_uri`
 
 The so called `redirect_uri` is an URI that is part of the OpenID
-Connect protocoll. The redirect URI is registered with your OpenID
+Connect protocol. The redirect URI is registered with your OpenID
 Connect provider and is the URI your provider will redirect the users
 to after successful login. This URI then is handelled by
 lua-resty-openidc where it obtains tokens and performs some checks and
 only after that the browser is redirected to where your user wanted to
 go initially.
 
-The `redirect_uri` is not expected to be handelled by your appication
+The `redirect_uri` is not expected to be handled by your application
 code at all. It must be an URI wthat lua-resty-openidc is responsible
 for so it must be in a `location` protected by lua-resty-openidc.
 
 You configure the `redirect_uri` on the lua-resty-openidc side via the
 `opts.redirect_uri` parameter (which defaults to `/redirect_uri`). If
-it starts with a `/` then lua-resty-openidc will prepend the protocoll
+it starts with a `/` then lua-resty-openidc will prepend the protocol
 and current hostname to it when sending the URI to the OpenID Connect
 provider (taking `Forwarded` and `X-Forwarded-*` HTTP headers into
 account). But you can also specify an absolute URI containing host and
-protocoll yourself.
+protocol yourself.
 
 After login, `authenticate` redirects to the original request URI or the
 `target_url` passed by the caller. Use a local path starting with a single
@@ -370,7 +370,7 @@ proxy, prefer local paths. Unsafe destinations fall back to `/`.
 
 Before version 1.6.1 `opts.redirect_uri_path` has been the way to
 configure the `redirect_uri` without any option to take control over
-the protocoll and host parts.
+the protocol and host parts.
 
 Whenever lua-resty-openidc "sees" a local path navigated that matches
 the path of `opts.redirect_uri` (or `opts.redirect_uri_path`) it will
@@ -423,14 +423,14 @@ Currently up to five caches are used
 
 * the cache named `discovery` stores the OpenID Connect Disovery
   metadata of your OpenID Connect Provider. Cache items expire after
-  24 hours unless overriden by `opts.discovery_expires_in` (a value
+  24 hours unless overridden by `opts.discovery_expires_in` (a value
   given in seconds) . This cache will store one item per issuer URI
   and you can look up the discovery document yourself to get an
   estimate for the size required - usually a few kB per OpenID Connect
   Provider.
 * the cache named `jwks` stores the key material of your OpenID
   Connect Provider if it is provided via the JWKS endpoint. Cache
-  items expire after 24 hours unless overriden by
+  items expire after 24 hours unless overridden by
   `opts.jwks_expires_in`. This cache will store one item per JWKS URI
   and you can look up the jwks yourself to get an estimate for the
   size required - usually a few kB per OpenID Connect Provider.
@@ -504,8 +504,8 @@ locations.
 ## Caching of negative Introspection responses
 
 By default `introspection` cache will not store negative responses.
-This means that bad actor can potentialy try to exhaust introspection 
-endpoint by flooding service with a lot of calls with inproper token.
+This means that bad actor can potentially try to exhaust introspection 
+endpoint by flooding service with a lot of calls with improper token.
 To prevent this situation `opts.introspection_enable_negative_cache`
 can be set to `true`. This will enable `introspection` cache to store
 negative responses for time defined in `exp` field.
