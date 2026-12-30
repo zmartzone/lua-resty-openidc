@@ -580,6 +580,8 @@ end
 opts.refresh_store = refresh_store
 ```
 
+* The methods must not block the NGINX worker. Use a client that is based on
+  cosockets, such as `lua-resty-redis`.
 * The store holds the refreshed tokens for a short time, in clear text unless its
   methods encrypt them. Protect it and the connections to it like the tokens.
 * If the store fails before the token endpoint is called, `authenticate` returns an
