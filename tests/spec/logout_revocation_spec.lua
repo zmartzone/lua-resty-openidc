@@ -571,3 +571,28 @@ for name, config in pairs({
     end)
   end)
 end
+
+describe("logout on one instance while another one refreshes the tokens", function()
+  test_support.start_server({
+    token_response_expires_in = 2,
+    token_rotation = true,
+    shared_refresh_store = true,
+    delay_response = { token = 1500 },
+    oidc_opts = {
+      revoke_tokens_on_logout = true,
+      discovery = { revocation_endpoint = "http://127.0.0.1/revocation" },
+    },
+  })
+  teardown(test_support.stop_server)
+  local _, _, cookie = test_support.login()
+  os.execute("sleep 2")
+  local results = test_support.race(":81/default/t", "/default/logout", 500, cookie)
+
+  it("the tokens of the refresh are revoked", function()
+    assert.are_not.equals(200, results[1].status)
+    assert.are.equals(200, results[2].status)
+    assert.are.equals(1, test_support.rotation_state().calls)
+    assert.error_log_contains("[ &]token=r1[&,]")
+    assert.error_log_contains("[ &]token=a1[&,]")
+  end)
+end)

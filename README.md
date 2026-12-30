@@ -202,6 +202,10 @@ h2JHukolz9xf6qN61QMLSd83+kwoBr2drp6xg3eGDLIkQCQLrkY=
              -- Lifetime in seconds of the lock of a refresh. It must not be shorter than a call of the
              -- token endpoint, which can take the connect, send and read timeouts of opts.timeout.
 
+             --refresh_store = <the cache `refresh`>
+             -- Store that coordinates the refreshes of several NGINX instances, instead of the cache
+             -- `refresh` of one instance, see "Coordinating refreshes of several NGINX instances".
+
              --force_reauthorize = false
              -- When force_reauthorize is set to true the authorization flow will be executed even if a token has been cached already
              --session_contents = {id_token=true}
@@ -474,16 +478,119 @@ Currently up to five caches are used
   library tries to retain just the access and refresh tokens for revocation.
   If both writes fail, logout may miss those tokens. The library logs a
   warning and still attempts to revoke the tokens it can retrieve.
-  The cache is local to an NGINX instance, see below. A
+  The cache is local to an NGINX instance; see below for several instances. A
   warning is logged when the cache is not declared and refreshes are not
   coordinated. This cache will contain one entry per refreshed token for a few
   seconds - usually this will be a few kB per token.
 
-Refreshes of requests that reach different NGINX instances are not
+### Coordinating refreshes of several NGINX instances
+
+By default, refreshes of requests that reach different NGINX instances are not
 coordinated: two requests of a session that refresh at once use the same
 refresh token, and an OP that rotates refresh tokens with reuse detection then
 rejects the second use, or revokes the whole token family, and the user has to
-log in again. To reduce this, allow a short reuse (grace) period for refresh
+log in again. There are two ways to handle this.
+
+Either set `opts.refresh_store` to a store that all the instances share. It takes
+the place of the cache `refresh` and is a table with these methods, which follow
+those of a shared dictionary except for `compare_and_delete`. Keys and
+values are strings and lifetimes are seconds, possibly with a fraction. A method
+returns `nil` and an error when the store fails.
+
+* `get(self, key)` returns the value, or `nil` without an error when there is none
+* `add(self, key, value, ttl)` stores the value only if the key does not exist,
+  atomically; returns `true`, or `nil` and the error `"exists"`
+* `set(self, key, value, ttl)` returns `true`
+* `expire(self, key, ttl)` changes the remaining lifetime; returns `true`, or
+  `false` when the key does not exist
+* `delete(self, key)` returns `true`
+* `compare_and_delete(self, key, value)` deletes the key only if it has this value,
+  atomically; returns `true` also when it does not
+
+For example with Redis and `lua-resty-redis`:
+
+```lua
+local redis = require("resty.redis")
+
+local function call(command, ...)
+  local red = redis:new()
+  red:set_timeouts(1000, 1000, 1000)
+  local ok, err = red:connect("redis.example.com", 6379, { ssl = true, ssl_verify = true })
+  if not ok then
+    return nil, err
+  end
+  -- authenticate here if Redis requires it
+  local res
+  res, err = red[command](red, ...)
+  if err then
+    red:close()
+    return nil, err
+  end
+  red:set_keepalive(10000, 100)
+  return res
+end
+
+local function milliseconds(ttl)
+  return math.max(1, math.ceil(ttl * 1000))
+end
+
+local refresh_store = {}
+
+function refresh_store:get(key)
+  local value, err = call("get", key)
+  if value == ngx.null then
+    return nil
+  end
+  return value, err
+end
+
+function refresh_store:add(key, value, ttl)
+  local res, err = call("set", key, value, "PX", milliseconds(ttl), "NX")
+  if res == ngx.null then
+    return nil, "exists"
+  end
+  return res and true, err
+end
+
+function refresh_store:set(key, value, ttl)
+  local res, err = call("set", key, value, "PX", milliseconds(ttl))
+  return res and true, err
+end
+
+function refresh_store:expire(key, ttl)
+  local res, err = call("pexpire", key, milliseconds(ttl))
+  return res and res == 1, err
+end
+
+function refresh_store:delete(key)
+  local res, err = call("del", key)
+  return res and true, err
+end
+
+function refresh_store:compare_and_delete(key, value)
+  local res, err = call("eval", [[
+    if redis.call("get", KEYS[1]) == ARGV[1] then
+      return redis.call("del", KEYS[1])
+    end
+    return 0
+  ]], 1, key, value)
+  return res and true, err
+end
+
+opts.refresh_store = refresh_store
+```
+
+* The store holds the refreshed tokens for a short time, in clear text unless its
+  methods encrypt them. Protect it and the connections to it like the tokens.
+* If the store fails before the token endpoint is called, `authenticate` returns an
+  error without using the refresh token. If it fails afterwards, the request that
+  refreshed goes on, the others get an error, and a logout may miss the new tokens.
+  The library logs a warning.
+* A store that loses entries, for example in a failover to a replica that has not
+  received them yet, can let a refresh token be used twice.
+* The instances need the same session secret and synchronized clocks.
+
+Or allow a short reuse (grace) period for refresh
 tokens at the OP; a few seconds cover requests that arrive together. For
 example Keycloak has `Refresh Token Max Reuse` (a number of reuses, not a
 time) in the token settings of the realm once `Revoke Refresh Token` is on,

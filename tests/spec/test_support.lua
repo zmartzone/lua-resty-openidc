@@ -148,6 +148,26 @@ if REFRESH_PUBLISH_FAILS then
     end
   end })
 end
+if SHARED_REFRESH_STORE then
+  -- a refresh store that several instances share: the first instance holds the entries
+  local function call(op, key, value, ttl)
+    local client = require("resty.http").new()
+    client:set_timeout(5000)
+    local res, err = client:request_uri("http://127.0.0.1/refresh-store", {
+      query = { op = op, key = key, value = value, ttl = ttl },
+    })
+    if not res then
+      return nil, err
+    end
+    local reply = require("cjson").decode(res.body)
+    return reply.value, reply.err
+  end
+  test_globals.refresh_store = setmetatable({}, { __index = function(_, op)
+    return function(_, ...)
+      return call(op, ...)
+    end
+  end })
+end
 test_globals.oidc = require "resty.openidc"
 test_globals.cjson = require "cjson"
 if FIXED_NGX_TIME ~= nil then
@@ -211,6 +231,10 @@ test_globals.body_decorator = function(req)
 end
 test_globals.jwks = [=[JWK]=]
 test_globals.session_opts = nil
+if SHARED_REFRESH_STORE then
+  -- the instances have to open the session cookies of each other
+  test_globals.session_opts = { secret = "shared-by-the-instances" }
+end
 if REVOCATION_TEST_ENABLED then
   local revoked = ngx.shared.revocation_test
   test_globals.session_opts = {
@@ -317,6 +341,7 @@ http {
               if REGENERATED_DELAY > 0 then
                 opts.lifecycle = { on_regenerated = function() test_globals.delay(REGENERATED_DELAY) end }
               end
+              opts.refresh_store = opts.refresh_store or USE_REFRESH_STORE and test_globals.refresh_store or nil
               if opts.decorate then
                 opts.http_request_decorator = opts.decorate == "body" and test_globals.body_decorator or test_globals.query_decorator
               end
@@ -810,6 +835,37 @@ http {
             }
         }
 
+        location /refresh-store {
+            content_by_lua_block {
+                -- the entries of SHARED_REFRESH_STORE
+                local entries = ngx.shared.revocation_test
+                local args = ngx.req.get_uri_args()
+                local op, key = args.op, "refresh-store:" .. args.key
+                local value, err
+                local fails = entries:get("refresh_store_fails")
+                if fails and (op .. ":" .. args.key):find(fails) then
+                    err = "connection refused"
+                elseif op == "compare_and_delete" then
+                    if entries:get(key) == args.value then
+                        entries:delete(key)
+                    end
+                    value = true
+                elseif op == "expire" then
+                    value, err = entries:expire(key, tonumber(args.value))
+                else
+                    value, err = entries[op](entries, key, args.value, tonumber(args.ttl))
+                end
+                ngx.say(test_globals.cjson.encode({ value = value, err = err }))
+            }
+        }
+
+        location /fail-refresh-store {
+            content_by_lua_block {
+                ngx.shared.revocation_test:set("refresh_store_fails", ngx.var.arg_calls)
+                ngx.say("those calls of the refresh store now fail")
+            }
+        }
+
         location /rotation-state {
             content_by_lua_block {
                 local state = ngx.shared.revocation_test
@@ -978,6 +1034,8 @@ local function write_template(out, template, custom_config)
     :gsub("REVOCATION_ROLLING_TIMEOUT", custom_config["revocation_test"] and
       tostring(custom_config["revocation_test"].rolling_timeout) or DEFAULT_REVOCATION_ROLLING_TIMEOUT)
     :gsub("TOKEN_ROTATION", custom_config["token_rotation"] and "true" or DEFAULT_TOKEN_ROTATION)
+    :gsub("USE_REFRESH_STORE", custom_config["remove_refresh_store"] and "false" or "true")
+    :gsub("SHARED_REFRESH_STORE", custom_config["shared_refresh_store"] and "true" or "false")
     :gsub("REFRESH_SHARED_DICT", custom_config["no_refresh_dict"] and "" or "lua_shared_dict refresh 1m;")
     :gsub("REFRESH_KEEPS_TOKEN", custom_config["refresh_keeps_token"] and "true" or "false")
     :gsub("REVOKE_CACHE_FAILS", custom_config["revoke_cache_fails"] and "true" or "false")
@@ -985,6 +1043,22 @@ local function write_template(out, template, custom_config)
     :gsub("SESSION_SAVE_FAILS", custom_config["session_save_fails"] and "true" or DEFAULT_SESSION_SAVE_FAILS)
     :gsub("SESSION_START_FAILS", custom_config["session_start_fails"] and "true" or DEFAULT_SESSION_START_FAILS)
   out:write(content)
+end
+
+-- the configuration of the first instance with another port and directory; the OP and the
+-- refresh store stay those of the first instance
+local function start_second_instance()
+  assert(os.execute("rm -rf /tmp/server2 && mkdir -p /tmp/server2/conf /tmp/server2/logs"),
+         "failed to create the second server dir")
+  for _, name in ipairs({ "test_globals.lua", "nginx.conf" }) do
+    local content = test_support.load("/tmp/server/conf/" .. name)
+      :gsub("/tmp/server/", "/tmp/server2/")
+      :gsub("listen( +)127%.0%.0%.1:80;", "listen%1127.0.0.1:81;")
+    local out = assert(io.open("/tmp/server2/conf/" .. name, "w"))
+    out:write(content)
+    assert(out:close())
+  end
+  assert(os.execute("openresty -c /tmp/server2/conf/nginx.conf > /dev/null"), "failed to start the second nginx")
 end
 
 -- starts a server instance with some customizations of the configuration.
@@ -1035,6 +1109,9 @@ end
 -- - token_rotation makes the token endpoint rotate the refresh token and detect its reuse; see
 --   test_support.rotation_state
 -- - no_refresh_dict does not declare the shared dictionary `refresh`
+-- - shared_refresh_store starts a second instance on port 81, with its own shared dictionaries,
+--   and gives both of them a refresh store that they share, instead of the shared dictionary
+-- - remove_refresh_store does not use that store, so that each instance has its own dictionary
 -- - refresh_keeps_token whether a refresh keeps the refresh token of the session
 -- - refresh_publish_fails makes the shared dictionary `refresh` fail to store the tokens of a
 --   refresh
@@ -1057,6 +1134,9 @@ function test_support.start_server(custom_config)
   write_template(out, DEFAULT_CONFIG_TEMPLATE, custom_config)
   assert(out:close())
   assert(os.execute("openresty -c /tmp/server/conf/nginx.conf > /dev/null"), "failed to start nginx")
+  if custom_config and custom_config["shared_refresh_store"] then
+    start_second_instance()
+  end
 end
 
 local function kill(pid, signal)
@@ -1109,7 +1189,8 @@ function test_support.parallel(path, cookie, n)
 end
 
 -- requests the first path, and the second one after delay milliseconds, with the cookie;
--- returns the status of each response and the cookie it set, if any
+-- returns the status of each response and the cookie it set, if any. A path that starts with
+-- ":81" is requested from the second instance
 function test_support.race(first, second, delay, cookie)
   local body = {}
   http.request({
@@ -1132,9 +1213,14 @@ function test_support.fail_revocation_adds()
   http.request("http://127.0.0.1/fail-revocation-reads?what=adds")
 end
 
--- tries hard to stop the server started by test_support.start_server
-function test_support.stop_server()
-  local pid = test_support.load("/tmp/server/logs/nginx.pid")
+-- makes the later calls of the shared refresh store fail whose "<method>:<key>" matches the
+-- pattern; needs `shared_refresh_store`
+function test_support.fail_refresh_store(pattern)
+  http.request("http://127.0.0.1/fail-refresh-store?calls=" .. pattern)
+end
+
+local function stop(dir)
+  local pid = test_support.load(dir .. "/logs/nginx.pid")
   local sleep = 0.1
   for a = 1, 5
   do
@@ -1151,6 +1237,17 @@ function test_support.stop_server()
      kill(pid, 9)
      os.execute("sleep 0.5")
   end
+end
+
+-- tries hard to stop the server started by test_support.start_server
+function test_support.stop_server()
+  local second = io.open("/tmp/server2/logs/nginx.pid", "r")
+  if second then
+    second:close()
+    stop("/tmp/server2")
+    os.execute("rm -rf /tmp/server2")
+  end
+  stop("/tmp/server")
 end
 
 -- grabs a URI parameter value out of the location header of a response
