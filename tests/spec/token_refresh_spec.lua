@@ -735,3 +735,122 @@ for name, case in pairs({
     end)
   end)
 end
+
+describe("if requests with the same session refresh the tokens at once on two instances", function()
+  for name, case in pairs({
+    ["with a shared refresh store"] = { shared = true, calls = 1 },
+    ["without one"] = { shared = false, calls = 2 },
+  }) do
+    describe(name, function()
+      test_support.start_server({
+        token_response_expires_in = 2,
+        token_rotation = true,
+        shared_refresh_store = true,
+        -- without a refresh store each instance only has its own shared dictionary
+        remove_refresh_store = not case.shared,
+        delay_response = { token = 500 },
+      })
+      teardown(test_support.stop_server)
+      local _, _, cookies = test_support.login()
+      os.execute("sleep 2")
+      local results = test_support.race("/default/t", ":81/default/t", 50, cookies)
+      local state = test_support.rotation_state()
+      it("the token endpoint is called as often as expected", function()
+        assert.are.equals(case.calls, state.calls)
+      end)
+      if case.shared then
+        it("both requests go on and the token family is not revoked", function()
+          assert.are.equals(200, results[1].status)
+          assert.are.equals(200, results[2].status)
+          assert.is_false(state.concurrent)
+          assert.is_false(state.family_revoked)
+        end)
+        it("the cookie of either instance can be used later", function()
+          os.execute("sleep 2")
+          local _, status = http.request({
+            url = "http://127.0.0.1/default/t",
+            redirect = false,
+            headers = { cookie = test_support.saved_cookie({ results[2] }) },
+          })
+          assert.are.equals(200, status)
+          local later = test_support.rotation_state()
+          assert.are.equals(2, later.calls)
+          assert.is_false(later.family_revoked)
+        end)
+      else
+        it("the refresh token is used twice", function()
+          assert.is_true(state.family_revoked)
+        end)
+      end
+    end)
+  end
+end)
+
+-- a request must not go on uncoordinated when the refresh store fails
+for name, case in pairs({
+  ["the result cannot be read"] = { fails = "get:openidc.refresh.result", err = "unable to read the refresh store: connection refused" },
+  ["the lock cannot be taken"] = { fails = "add:", err = "unable to lock the refresh: connection refused" },
+  ["the state cannot be read"] = { fails = "get:openidc.refresh.state", err = "unable to read the refresh store: connection refused" },
+  ["the state cannot be written"] = { fails = "set:openidc.refresh.state", err = "unable to record the refresh: connection refused" },
+  ["the logout cannot be read"] = { fails = "get:openidc.refresh.logout", err = "unable to read the refresh store: connection refused" },
+}) do
+  describe("if the refresh store fails and " .. name, function()
+    test_support.start_server({
+      token_response_expires_in = 2,
+      token_rotation = true,
+      shared_refresh_store = true,
+    })
+    teardown(test_support.stop_server)
+    local _, _, cookies = test_support.login()
+    os.execute("sleep 2")
+    local function request()
+      local _, status, headers = http.request({
+        url = "http://127.0.0.1/default/t",
+        redirect = false,
+        headers = { cookie = cookies },
+      })
+      return status, headers
+    end
+    test_support.fail_refresh_store(case.fails)
+    local status, headers = request()
+    local calls = test_support.rotation_state().calls
+    test_support.fail_refresh_store("no%20call")
+    local later_status = request()
+    it("the request fails without using the refresh token or starting an authorization", function()
+      assert.are.equals(401, status)
+      assert.is_nil(headers.location)
+      assert.are.equals(0, calls)
+      assert.error_log_contains("unable to coordinate the refresh: " .. case.err)
+    end)
+    it("a request can refresh the tokens once the store is back", function()
+      assert.are.equals(200, later_status)
+      assert.are.equals(1, test_support.rotation_state().calls)
+    end)
+  end)
+end
+
+for name, case in pairs({
+  ["is not a table"] = { store = "redis", err = "refresh_store must be a table" },
+  ["lacks a method"] = { store = { get = true }, err = "refresh_store must have the method get" },
+}) do
+  describe("if refresh_store " .. name, function()
+    test_support.start_server({
+      token_response_expires_in = 2,
+      token_rotation = true,
+      oidc_opts = { refresh_store = case.store },
+    })
+    teardown(test_support.stop_server)
+    local _, _, cookies = test_support.login()
+    os.execute("sleep 2")
+    local _, status = http.request({
+      url = "http://127.0.0.1/default/t",
+      redirect = false,
+      headers = { cookie = cookies },
+    })
+    it("the refresh fails without using the refresh token", function()
+      assert.are_not.equals(200, status)
+      assert.error_log_contains(case.err)
+      assert.are.equals(0, test_support.rotation_state().calls)
+    end)
+  end)
+end

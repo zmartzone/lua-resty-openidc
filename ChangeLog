@@ -1,3 +1,8 @@
+12/30/2026
+- add `opts.refresh_store`, a store that several NGINX instances share to
+  coordinate the refreshes of a refresh token, instead of the shared dictionary
+  `refresh` of one instance
+
 12/19/2026
 - validate the login return URL before saving and redirecting
 - update the test image to OpenResty 1.31.9.1-2-jammy

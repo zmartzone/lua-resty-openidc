@@ -1945,7 +1945,8 @@ local function request_prefers_png_over_html()
   return false
 end
 
--- Refreshes of a refresh token are serialized in the shared dictionary `refresh`. The
+-- Refreshes of a refresh token are serialized in the refresh store: `opts.refresh_store`,
+-- which several NGINX instances can share, or else the shared dictionary `refresh`. The
 -- tokens of a refresh are kept under the digest of the issuer, the client and the refresh
 -- token that was used, so that a request with a stale cookie goes on with them and a logout
 -- revokes them. A logout marks the refresh token, so that a refresh that is still running
@@ -1992,11 +1993,55 @@ local function check_refresh_lock_opts(opts)
   end
 end
 
+local refresh_store_methods = { "get", "add", "set", "expire", "delete", "compare_and_delete" }
+
+-- opts.refresh_store, which has the methods of a shared dictionary that are used here, or the
+-- shared dictionary `refresh`, or nil; and an error for a store that cannot be used
+local function get_refresh_dict(opts)
+  local store = opts.refresh_store
+  if store == nil then
+    return ngx.shared.refresh
+  end
+  if type(store) ~= "table" then
+    return nil, "refresh_store must be a table"
+  end
+  for _, name in ipairs(refresh_store_methods) do
+    if type(store[name]) ~= "function" then
+      return nil, "refresh_store must have the method " .. name
+    end
+  end
+  return store
+end
+
+-- the value, or nil, and an error only when the store could not be read, which is logged
+local function read_refresh_dict(dict, key)
+  local value, err = dict:get(key)
+  if value == nil and err then
+    err = "unable to read the refresh store: " .. tostring(err)
+    log(WARN, err)
+    return nil, err
+  end
+  return value
+end
+
+-- releases the lock unless it expired and another request took it
+local function release_refresh_lock(dict, lock_key, owner)
+  if dict ~= ngx.shared.refresh then
+    -- another instance can take the lock between a get and a delete
+    local ok, err = dict:compare_and_delete(lock_key, owner)
+    if not ok then
+      log(WARN, "failed to release the refresh lock: ", err)
+    end
+  elseif dict:get(lock_key) == owner then
+    dict:delete(lock_key)
+  end
+end
+
 -- returns whether the tokens could be published
 local function publish_refresh_result(dict, result_key, json, ttl)
   local ok, err = dict:set(result_key, cjson_s.encode({ json = json, at = ngx.now() }), ttl)
   if not ok then
-    log(WARN, "failed to publish the refreshed tokens: " .. err)
+    log(WARN, "failed to publish the refreshed tokens: ", err)
   end
   return ok
 end
@@ -2006,9 +2051,12 @@ end
 -- even when they have expired, to go on with the refresh token that they hold. Tokens that
 -- were expired when they were issued, because of the leeway, are shared for a second by the
 -- requests that come at once, as long as the OP still accepts them. Without rotation tokens
--- that have expired are refreshed again.
+-- that have expired are refreshed again. Returns nil and an error when the store fails.
 local function get_refresh_result(dict, result_key, opts, refresh_token)
-  local value = dict:get(result_key)
+  local value, err = read_refresh_dict(dict, result_key)
+  if err then
+    return nil, err
+  end
   local published = value and cjson_s.decode(value)
   local json = published and published.json
   if not json then
@@ -2051,34 +2099,35 @@ local function acquire_refresh_lock(dict, opts, refresh_token, keys, owner, read
     if json then
       return "completed", json, at, expired
     end
-    if read_only then
-      return nil, stale_refresh_error
+    if at or read_only then
+      return nil, at or stale_refresh_error
     end
     local ok, err = dict:add(lock_key, owner, exptime)
     if ok then
       -- the previous owner publishes before it releases the lock
       json, at, expired = get_refresh_result(dict, result_key, opts, refresh_token)
-      if json then
-        dict:delete(lock_key)
-        return "completed", json, at, expired
+      if json or at then
+        release_refresh_lock(dict, lock_key, owner)
+        return json and "completed", json or at, at, expired
       end
       -- a refresh with this refresh token that did not publish its tokens: it is still
       -- running after its lock expired, or it failed, or its outcome is unknown
-      local state = dict:get(state_key)
-      if state then
-        dict:delete(lock_key)
-        return nil, "the refresh of another request " ..
+      local state
+      state, err = read_refresh_dict(dict, state_key)
+      if state or err then
+        release_refresh_lock(dict, lock_key, owner)
+        return nil, err or "the refresh of another request " ..
           (state == "started" and "did not finish" or state)
       end
       ok, err = dict:set(state_key, "started", 2 * exptime)
       if not ok then
-        dict:delete(lock_key)
-        return nil, "unable to record the refresh: " .. err
+        release_refresh_lock(dict, lock_key, owner)
+        return nil, "unable to record the refresh: " .. tostring(err)
       end
       return "locked"
     end
     if err ~= "exists" then
-      return nil, err
+      return nil, "unable to lock the refresh: " .. tostring(err)
     end
     if elapsed >= timeout then
       return nil, "timeout"
@@ -2107,7 +2156,13 @@ local function refresh_as_owner(dict, opts, session, keys, owner, call)
   if session.exchange_once then
     ttl = math.max(ttl, refresh_lock_exptime(opts))
   end
-  local logged_out = dict:get(keys.logout)
+  local logged_out, store_err = read_refresh_dict(dict, keys.logout)
+  if store_err then
+    -- the refresh token has not been used yet, so a later request can try again
+    dict:delete(keys.state)
+    release_refresh_lock(dict, keys.lock, owner)
+    return refresh_error_without_redirect("unable to coordinate the refresh: " .. store_err)
+  end
   if not logged_out then
     json, err, status = call()
     if err then
@@ -2125,9 +2180,10 @@ local function refresh_as_owner(dict, opts, session, keys, owner, call)
       -- Never make this partial response available to refresh callers.
       if opts.revoke_tokens_on_logout then
         local tokens = { access_token = json.access_token, refresh_token = json.refresh_token }
-        local ok, store_err = dict:safe_set(keys.revoke, cjson.encode(tokens), ttl)
+        -- without evicting other entries of the shared dictionary
+        local ok, set_err = (dict.safe_set or dict.set)(dict, keys.revoke, cjson.encode(tokens), ttl)
         if not ok then
-          log(WARN, "unable to retain tokens for logout: ", store_err)
+          log(WARN, "unable to retain tokens for logout: ", set_err)
         end
       end
     end
@@ -2144,10 +2200,8 @@ local function refresh_as_owner(dict, opts, session, keys, owner, call)
   else
     dict:delete(keys.state)
   end
-  if dict:get(keys.lock) == owner then
-    dict:delete(keys.lock)
-  end
-  if not logged_out and not err and dict:get(keys.logout) then
+  release_refresh_lock(dict, keys.lock, owner)
+  if not logged_out and not err and read_refresh_dict(dict, keys.logout) then
     -- a logout started while the token endpoint was called
     openidc_revoke_token(opts, "refresh_token", json.refresh_token)
     openidc_revoke_token(opts, "access_token", json.access_token)
@@ -2170,7 +2224,10 @@ local function refresh_tokens(opts, session, body)
     return openidc.call_token_endpoint(opts, opts.discovery.token_endpoint, body, opts.token_endpoint_auth_method)
   end
 
-  local dict = ngx.shared.refresh
+  local dict, store_err = get_refresh_dict(opts)
+  if store_err then
+    return nil, store_err
+  end
   if not dict then
     if session.state == "stale" then
       return refresh_error_without_redirect(stale_refresh_error)
@@ -2210,8 +2267,10 @@ local function refresh_tokens(opts, session, body)
     end
 
     -- a logout that started after the refresh revokes these tokens
-    if dict:get(keys.logout) then
-      return refresh_error_without_redirect("the session is logged out")
+    local logged_out, logout_err = read_refresh_dict(dict, keys.logout)
+    if logged_out or logout_err then
+      return refresh_error_without_redirect(
+        logout_err and "unable to coordinate the refresh: " .. logout_err or "the session is logged out")
     end
     log(DEBUG, "using the tokens that another request has already refreshed")
     if not expired then
@@ -2231,8 +2290,8 @@ end
 -- When the full response could not be published, the access and refresh tokens that were kept
 -- for the logout are used.
 local function refreshed_tokens(opts, refresh_token)
-  local dict = ngx.shared.refresh
-  local opts_err = dict and check_refresh_lock_opts(opts)
+  local dict, opts_err = get_refresh_dict(opts)
+  opts_err = opts_err or dict and check_refresh_lock_opts(opts)
   if opts_err then
     log(WARN, "the tokens of other refreshes are not revoked: " .. opts_err)
     return {}
@@ -2241,21 +2300,24 @@ local function refreshed_tokens(opts, refresh_token)
   while dict and refresh_token and not seen[refresh_token] do
     seen[refresh_token] = true
     local keys = refresh_keys(opts, refresh_token)
-    dict:set(keys.logout, true, refresh_lock_exptime(opts))
+    local ok, err = dict:set(keys.logout, "1", refresh_lock_exptime(opts))
+    if not ok then
+      log(WARN, "logout may miss the tokens of a refresh in progress: ", err)
+    end
     local elapsed = 0
-    while dict:get(keys.lock) and elapsed < (opts.refresh_lock_timeout or refresh_lock_exptime(opts)) do
+    while read_refresh_dict(dict, keys.lock) and elapsed < (opts.refresh_lock_timeout or refresh_lock_exptime(opts)) do
       ngx.sleep(0.05)
       elapsed = elapsed + 0.05
     end
-    local value = dict:get(keys.result)
+    local value = read_refresh_dict(dict, keys.result)
     local published = value and cjson_s.decode(value)
     local tokens = published and published.json
     if not tokens then
-      local fallback = dict:get(keys.revoke)
+      local fallback = read_refresh_dict(dict, keys.revoke)
       tokens = fallback and cjson_s.decode(fallback)
     end
     if not tokens then
-      local state = dict:get(keys.state)
+      local state = read_refresh_dict(dict, keys.state)
       if state and state:find("has an unknown outcome", 1, true) then
         log(WARN, "logout could not determine which successor tokens to revoke")
       end
@@ -2459,11 +2521,11 @@ local function openidc_access_token(opts, session, try_to_renew)
     return nil, err
   end
 
-  if session.exchange_once and ngx.shared.refresh then
+  local dict = session.exchange_once and get_refresh_dict(opts)
+  if dict then
     -- The winner may have used a cached result. Preserve its original issue time.
     local keys = refresh_keys(opts, refresh_token)
     local ttl = math.max(session.stale_ttl or 1, 1)
-    local dict = ngx.shared.refresh
     if not dict:expire(keys.result, ttl) then
       dict:expire(keys.revoke, ttl)
       dict:expire(keys.state, ttl)
